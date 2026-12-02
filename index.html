@@ -82,11 +82,7 @@
           <button id="modeSource" title="Play the full source (Tab)">Source</button>
         </div>
         <form class="capentry" id="capForm" autocomplete="off">
-          <input id="capInput" placeholder="Type a caption — Enter places it where you started typing  ( / to focus )" maxlength="240" spellcheck="true">
-          <div class="seg-toggle" role="group" title="While the video is playing and you type a caption: Loop replays that moment until you press Enter; Live keeps playing. When paused, it stays paused.">
-            <button type="button" id="capModeLive" title="Live captioning: keep playing while you type">Live</button>
-            <button type="button" id="capModeLoop" title="Loop: replay the moment you started typing until you press Enter, with your caption shown live">Loop</button>
-          </div>
+          <input id="capInput" placeholder="Type a caption — it appears as you type; Enter keeps it, Esc drops it  ( / to focus )" title="If the video is playing, it replays the moment you started typing until you press Enter. If paused, it stays paused." maxlength="240" spellcheck="true">
         </form>
       </div>
     </section>
@@ -100,18 +96,16 @@
 
       <div class="tab" id="tab-captions">
         <div class="readspeed">
-          <label title="How long each caption stays on screen, from its length">Reading speed
+          <label title="How long each caption stays on screen, from its length. Applies to all captions, except ones you resized by hand.">Reading speed
             <input type="range" id="cpsRange" min="6" max="20" step="1"><output id="cpsOut"></output>
           </label>
-          <button class="btn ghost small" id="retime" title="Re-time existing captions to this speed (captions you resized by hand keep their length)">Apply to existing</button>
         </div>
         <div class="cap-list" id="capList"><p class="muted pad">No captions yet. Type in the box under the video, or paste a script below.</p></div>
         <details class="script" id="scriptBox">
           <summary>Script mode — paste a whole narrative</summary>
           <textarea id="scriptText" rows="7" placeholder="One caption per line.&#10;Use | inside a line to force a line break.&#10;&#10;Captions are laid back-to-back at natural reading speed. Drag them into place on the Output track (Shift-drag moves everything after it too)."></textarea>
           <div class="row">
-            <button class="btn" id="scriptLayout" title="Replace all captions: one after another from the start of the edit">Lay out in sequence</button>
-            <button class="btn ghost" id="scriptAppend" title="Add one after another, after the last caption">Append after last</button>
+            <button class="btn" id="scriptLayout" title="Add the lines one after another, after the last caption (from the start if there are none)">Add in sequence</button>
           </div>
           <p class="muted small" id="scriptNote"></p>
         </details>
@@ -211,8 +205,9 @@
           <tr><td><kbd>C</kbd></td><td>Crop the whole video (Enter/Esc to finish)</td></tr>
           <tr><th colspan="2">Captions</th></tr>
           <tr><td><kbd>/</kbd> or <kbd>T</kbd></td><td>Focus caption box</td></tr>
-          <tr><td><kbd>Enter</kbd> (in box)</td><td>Place at the moment you started typing. Playing: Loop replays that moment until Enter (Live keeps going). Paused: stays paused.</td></tr>
-          <tr><td><kbd>Esc</kbd> (in box, Loop)</td><td>Stop looping without placing the caption</td></tr>
+          <tr><td>Type (in box)</td><td>Caption appears as you type, at the moment you started. If playing, that moment loops until Enter; if paused, it stays paused.</td></tr>
+          <tr><td><kbd>Enter</kbd> (in box)</td><td>Keep the caption; playback carries on</td></tr>
+          <tr><td><kbd>Esc</kbd> (in box)</td><td>Drop the caption you're typing</td></tr>
           <tr><td><kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>Place right after the previous caption</td></tr>
           <tr><td><kbd>Esc</kbd></td><td>Leave caption box</td></tr>
           <tr><td>Drag caption block</td><td>Move; drag its edges to retime; <kbd>Shift</kbd>-drag moves all later captions too</td></tr>

@@ -33,7 +33,6 @@ const S = {
   sensitivity: pref.get('sens', 0.5),
   detail: pref.get('detail', 'normal'),
   snap: pref.get('snap', '0'),
-  capMode: pref.get('capMode2', 'loop') === 'live' ? 'live' : 'loop',  // while playing: 'loop' (default) | 'live'
   view: { s: 0, e: 1 },
   selCap: null,
   crop: null,           // {x,y,w,h} normalised to the source frame, or null
@@ -378,20 +377,12 @@ function frame() {
         pctx.textAlign = 'left'; pctx.textBaseline = 'top';
         pctx.fillText('not in edit', H * 0.03, H * 0.03);
       }
-      if (o !== null) drawCaptions(pctx, W, H, S.captions, S.style, o);
-      const lw = loopWindow();
-      if (lw && o !== null) { // live draft of the caption being typed
-        pctx.save(); pctx.globalAlpha = 0.92;
-        drawCaptions(pctx, W, H, [{ id: '__draft', text: capInput.value, start: lw.start, dur: lw.end - lw.start - 0.4 }], S.style, o);
-        pctx.restore();
-        const label = '⟲ LOOPING — Enter to place, Esc to cancel';
-        pctx.font = `600 ${Math.max(11, H * 0.026)}px system-ui`;
-        const tw = pctx.measureText(label).width, pad = H * 0.012, fh = Math.max(11, H * 0.026);
-        const lx = W - H * 0.03 - tw - pad * 2, ly = H * 0.03;
-        pctx.fillStyle = 'rgba(20,16,40,0.85)'; roundRect(pctx, lx, ly, tw + pad * 2, fh + pad * 2, pad);
-        pctx.fillStyle = '#c9b8ff'; pctx.textAlign = 'left'; pctx.textBaseline = 'top';
-        pctx.fillText(label, lx + pad, ly + pad);
-      }
+      // WYSIWYG: while you type, show the captions exactly as they'll be once this one is placed
+      const dp = o !== null ? draftPreview() : null;
+      if (o !== null) drawCaptions(pctx, W, H, dp ? dp.captions.filter(c => c !== dp.placed) : S.captions, S.style, o);
+      // the draft itself: when paused show it fully in (past its fade/animation in), so you can read what you type
+      if (dp) drawCaptions(pctx, W, H, [dp.placed], S.style, video.paused ? Math.max(o, Math.min(dp.placed.start + 0.8, dp.placed.start + dp.placed.dur / 2)) : o);
+      capInput.classList.toggle('looping', !!loopWindow());
       if (sample) {
         // loop the sample so animations can be previewed
         const animated = S.style.anim && S.style.anim !== 'none';
@@ -794,9 +785,10 @@ function drawOutTl() {
   ctx.fillStyle = '#121419'; ctx.fillRect(0, ky, w, kh);
   drawGrid(ctx, w, h, 0, w / k, (t) => t * k, ky);
   ctx.font = '11px system-ui'; ctx.textBaseline = 'middle';
-  for (const cap of S.captions) {
+  const dp = draftPreview();
+  for (const cap of dp?.captions || S.captions) {
     const a = cap.start * k, b = (cap.start + cap.dur) * k;
-    const sel = cap.id === S.selCap;
+    const sel = cap.id === S.selCap || cap === dp?.placed;
     const over = cap.start >= Math.min(acc, MAX_OUTPUT);
     ctx.fillStyle = over ? '#4a2230' : sel ? '#2b4f63' : '#2a2f3a';
     roundRect(ctx, a, ky + 2, Math.max(3, b - a - 1), kh - 4, 4);
@@ -1011,28 +1003,28 @@ function jumpMarker(dir) {
 
 // ------------------------------------------------------------------ captions UI
 const capInput = $('#capInput');
-let anchorOut = null, autoPaused = false, loopArmed = false;
-function setCapMode(m) {
-  S.capMode = m; pref.set('capMode2', m);
-  $('#capModeLive').classList.toggle('on', m === 'live');
-  $('#capModeLoop').classList.toggle('on', m === 'loop');
-}
-$('#capModeLive').addEventListener('click', () => setCapMode('live'));
-$('#capModeLoop').addEventListener('click', () => setCapMode('loop'));
+let anchorOut = null, loopArmed = false;
 capInput.addEventListener('input', () => {
   if (capInput.value && anchorOut === null) {
     anchorOut = curOut(); // the caption starts where you started typing
     // Loop only if the video was playing when you started typing; if paused it simply stays paused.
-    loopArmed = !video.paused && S.capMode === 'loop';
+    loopArmed = !video.paused;
   }
   if (!capInput.value) { anchorOut = null; loopArmed = false; }
-  dirty = true;
+  dirty = true; drawTimelines();
 });
-/** Loop mode: the stretch being captioned = from where you started typing, as long as the draft takes to read. */
+/** The caption list as it will be once the draft in the box is placed (null when there's no draft). */
+function draftPreview() {
+  const text = capInput.value.trim();
+  if (!text || anchorOut === null || !S.ranges.length) return null;
+  return placeCaption(S.captions, text, anchorOut, Math.min(outDuration(), MAX_OUTPUT));
+}
+/** Looping: the stretch being captioned = from where you started typing, as long as the draft takes to read. */
 function loopWindow() {
-  if (!loopArmed || S.capMode !== 'loop' || anchorOut === null || !capInput.value.trim() || !S.ranges.length) return null;
-  const end = Math.min(anchorOut + Math.max(2, readTime(capInput.value)) + 0.4, outDuration());
-  return { start: anchorOut, end: Math.max(end, anchorOut + 0.5) };
+  const p = loopArmed && draftPreview()?.placed;
+  if (!p) return null;
+  const end = Math.min(p.start + Math.max(2, p.dur) + 0.4, outDuration());
+  return { start: p.start, end: Math.max(end, p.start + 0.5) };
 }
 function enforceLoop() {
   const w = loopWindow();
@@ -1042,8 +1034,8 @@ function enforceLoop() {
 }
 capInput.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    if (loopArmed && capInput.value) { capInput.value = ''; anchorOut = null; loopArmed = false; dirty = true; return; } // stop looping, keep playing
-    capInput.blur(); if (autoPaused) { play(); autoPaused = false; } return;
+    if (capInput.value) { capInput.value = ''; anchorOut = null; loopArmed = false; dirty = true; drawTimelines(); return; } // drop the draft
+    capInput.blur(); return;
   }
   if (e.key !== 'Enter') return;
   e.preventDefault();
@@ -1059,7 +1051,6 @@ capInput.addEventListener('keydown', (e) => {
     S.selCap = res.placed.id;
   });
   capInput.value = ''; anchorOut = null; loopArmed = false;
-  if (autoPaused) { play(); autoPaused = false; }
 });
 $('#capForm').addEventListener('submit', e => e.preventDefault());
 
@@ -1111,16 +1102,9 @@ function scriptNote(end) {
 }
 $('#scriptLayout').addEventListener('click', () => {
   if (!outDuration()) { toast('Keep at least one segment first.'); return; }
-  const res = layoutScript($('#scriptText').value.split('\n'), 0);
-  if (!res.captions.length) { toast('The script is empty.'); return; }
-  if (S.captions.length && !confirm(`Replace the ${S.captions.length} existing caption(s)?`)) return;
-  mutate(() => { S.captions = res.captions; });
-  scriptNote(res.end);
-});
-$('#scriptAppend').addEventListener('click', () => {
   const lastEnd = S.captions.reduce((m, c) => Math.max(m, c.start + c.dur), 0);
   const res = layoutScript($('#scriptText').value.split('\n'), lastEnd);
-  if (!res.captions.length) return;
+  if (!res.captions.length) { toast('The script is empty.'); return; }
   mutate(() => { S.captions = S.captions.concat(res.captions); });
   scriptNote(res.end);
 });
@@ -1242,7 +1226,7 @@ ensureFont(S.style.font, S.style.weight).then(() => { dirty = true; });
 const cpsRange = $('#cpsRange');
 function showCps() { cpsRange.value = readingSpeed(); $('#cpsOut').textContent = `${readingSpeed()} chars/s`; }
 cpsRange.addEventListener('input', () => { setReadingSpeed(cpsRange.value); pref.set('cps', readingSpeed()); showCps(); });
-$('#retime').addEventListener('click', () => {
+cpsRange.addEventListener('change', () => {
   if (!S.captions.length) return;
   mutate(() => {
     const caps = S.captions.map(c => ({ ...c, dur: c.manual ? c.dur : readTime(c.text) })).sort((a, b) => a.start - b.start);
@@ -1253,7 +1237,7 @@ $('#retime').addEventListener('click', () => {
     }
     S.captions = caps;
   });
-  toast(`Re-timed captions at ${readingSpeed()} chars/s.`, '', 2000);
+
 });
 showCps();
 
@@ -1297,7 +1281,6 @@ $('#snapSel').addEventListener('change', (e) => { setSnap(e.target.value); e.tar
 $('#keepAll').addEventListener('click', () => S.src && mutate(() => { S.ranges = [{ s: 0, e: S.src.duration }]; }));
 $('#keepNone').addEventListener('click', () => S.src && mutate(() => { S.ranges = []; }));
 $('#preview').addEventListener('click', () => { if (!S.cropping) togglePlay(); });
-setCapMode(S.capMode);
 
 $('#fileInput').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) open(f); e.target.value = ''; });
 $('#urlForm').addEventListener('submit', (e) => {

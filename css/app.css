@@ -78,7 +78,8 @@ body.dragging .drop { border-color: var(--accent); background: rgba(255,90,54,.0
 .seg-toggle button.on { background: var(--bg3); color: var(--text); }
 .capentry { flex: 1; display: flex; gap: 10px; align-items: center; min-width: 200px; }
 #capInput { flex: 1; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px; font-size: 14px; }
-#capInput:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255,90,54,.18); }
+#capInput.looping, #capInput.looping:focus { border-color: #8b6cff; box-shadow: 0 0 0 3px rgba(139,108,255,.3); }
+#capInput:focus:not(.looping) { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255,90,54,.18); }
 .chk { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); white-space: nowrap; cursor: pointer; }
 
 /* ---------- side panel */
