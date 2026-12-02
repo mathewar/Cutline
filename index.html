@@ -52,23 +52,21 @@
           </div>
         </div>
         <div class="badge" id="modeBadge">EDIT PREVIEW</div>
-        <div class="cropbar" id="cropBar" hidden>
+        <div class="busy" id="busy" hidden><div class="spinner"></div><span id="busyText">Opening…</span></div>
+      </div>
+      <video id="video" playsinline></video>
+      <div class="cropbar" id="cropBar" hidden>
           <span class="lbl">Crop</span>
           <div class="seg-toggle" id="cropAspect" role="group">
-            <button data-a="free" class="on">Free</button>
+            <button data-a="free" class="on" title="Any landscape shape">Free</button>
             <button data-a="16:9">16:9</button>
-            <button data-a="9:16">9:16</button>
-            <button data-a="1:1">1:1</button>
-            <button data-a="4:5">4:5</button>
+            <button data-a="21:9" title="Cinematic widescreen">21:9</button>
             <button data-a="4:3">4:3</button>
           </div>
           <span class="muted small" id="cropInfo"></span>
           <button class="btn ghost small" id="cropReset">Reset</button>
           <button class="btn primary small" id="cropDone">Done</button>
         </div>
-        <div class="busy" id="busy" hidden><div class="spinner"></div><span id="busyText">Opening…</span></div>
-      </div>
-      <video id="video" playsinline></video>
 
       <div class="transport">
         <button class="icon" id="playBtn" title="Play / pause (Space)">▶</button>
@@ -178,6 +176,14 @@
           <label>Edge offset <output data-o="margin"></output><input type="range" data-k="margin" min="0" max="40" step="0.5"></label>
           <label>Max width <output data-o="maxWidth"></output><input type="range" data-k="maxWidth" min="30" max="100" step="1"></label>
           <label class="chk"><input type="checkbox" data-k="fade"> Fade in / out</label>
+          <label>Animation<select data-k="anim">
+            <option value="none">None</option>
+            <option value="pop">Pop in</option>
+            <option value="slide">Slide up</option>
+            <option value="words">Word by word</option>
+            <option value="karaoke">Highlight each word</option>
+          </select></label>
+          <label data-when="anim=karaoke">Highlight colour<input type="color" data-k="hlColor"></label>
         </div>
         <p class="muted small">Your style is saved in a cookie on this device and used next time.</p>
         <button class="btn ghost small" id="styleReset">Reset to default</button>

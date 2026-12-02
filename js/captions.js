@@ -98,7 +98,6 @@ export function drawCaptions(ctx, W, H, captions, style, t) {
   const maxW = W * style.maxWidth / 100;
   const margin = H * style.margin / 100;
 
-  // Layout + sample the background for each caption before drawing any text.
   const jobs = active.map(c => {
     ctx.font = font;
     const text = style.uppercase ? c.text.toUpperCase() : c.text;
@@ -115,10 +114,26 @@ export function drawCaptions(ctx, W, H, captions, style, t) {
     const bx = style.align === 'left' ? cx : style.align === 'right' ? cx - bw : cx - bw / 2;
     const fadeIn = style.fade ? (t - c.start) / 0.18 : 1;
     const fadeOut = style.fade ? (c.start + c.dur - t) / 0.18 : 1;
-    return { lines, widths, top, cx, bx, bw, blockH, alpha: clamp(Math.min(fadeIn, fadeOut), 0, 1) };
+    return {
+      lines, widths, top, cx, bx, bw, blockH,
+      alpha: clamp(Math.min(fadeIn, fadeOut), 0, 1),
+      rel: t - c.start, dur: c.dur,
+    };
   });
 
   for (const j of jobs) drawBlock(ctx, W, j, style, fontPx, font, lineH);
+}
+
+// ---- animation helpers
+const easeOut = (x) => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
+const easeBack = (x) => { x = clamp(x, 0, 1); const c = 1.7; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
+/** For word-based animations: when each word appears, spread over the first ~70% of the caption. */
+function wordTimes(lines, dur) {
+  const words = lines.flatMap(l => l.split(' ').filter(Boolean));
+  const chars = words.reduce((n, w) => n + w.length + 1, 0) || 1;
+  const window = Math.min(dur * 0.7, Math.max(0.4, chars / 14));
+  let acc = 0;
+  return words.map(w => { const at = (acc / chars) * window; acc += w.length + 1; return at; });
 }
 
 function drawBlock(ctx, W, j, style, fontPx, font, lineH) {
@@ -128,14 +143,26 @@ function drawBlock(ctx, W, j, style, fontPx, font, lineH) {
   const lightEdge = luma(edge) > 0.55;
   const boxRGB = hexToRgb(edge);
   const op = style.boxOpacity / 100;
+  const anim = style.anim || 'none';
 
   ctx.save();
   ctx.globalAlpha = j.alpha;
   ctx.font = font;
   ctx.textBaseline = 'middle';
-  ctx.textAlign = style.align === 'left' ? 'left' : style.align === 'right' ? 'right' : 'center';
   ctx.lineJoin = 'round';
   ctx.miterLimit = 2;
+
+  // Whole-caption entrance animations
+  const cxBlock = j.bx + j.bw / 2, cyBlock = j.top + j.blockH / 2;
+  if (anim === 'pop') {
+    const k = 0.6 + 0.4 * easeBack(j.rel / 0.32);
+    ctx.globalAlpha *= clamp(j.rel / 0.12, 0, 1);
+    ctx.translate(cxBlock, cyBlock); ctx.scale(k, k); ctx.translate(-cxBlock, -cyBlock);
+  } else if (anim === 'slide') {
+    const p = easeOut(j.rel / 0.35);
+    ctx.globalAlpha *= p;
+    ctx.translate(0, (1 - p) * fontPx * 0.8);
+  }
 
   // Backgrounds
   const padX = fontPx * 0.4, padY = fontPx * 0.12;
@@ -161,10 +188,8 @@ function drawBlock(ctx, W, j, style, fontPx, font, lineH) {
   };
   const noShadow = () => { ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetX = ctx.shadowOffsetY = 0; };
 
-  j.lines.forEach((l, i) => {
-    const y = j.top + i * lineH + lineH / 2;
-    const x = j.cx;
-    // Raised lettering: stack of offset copies forming an extrusion beneath the face.
+  /** Paint one run of text (extrusion, outline, face) at x,y with the current textAlign. */
+  const paint = (str, x, y, faceColor) => {
     if (style.raised) {
       const depth = fontPx * style.raisedDepth / 100;
       const steps = Math.min(40, Math.max(2, Math.round(depth)));
@@ -175,8 +200,8 @@ function drawBlock(ctx, W, j, style, fontPx, font, lineH) {
       ctx.lineWidth = sw;
       for (let s = steps; s >= 1; s--) {
         if (s === steps) shadow(); else noShadow();
-        if (sw > 0) ctx.strokeText(l, x + dx * s, y + dy * s);
-        ctx.fillText(l, x + dx * s, y + dy * s);
+        if (sw > 0) ctx.strokeText(str, x + dx * s, y + dy * s);
+        ctx.fillText(str, x + dx * s, y + dy * s);
       }
       noShadow();
     }
@@ -184,15 +209,54 @@ function drawBlock(ctx, W, j, style, fontPx, font, lineH) {
       if (!style.raised) shadow();
       ctx.strokeStyle = edge;
       ctx.lineWidth = sw;
-      ctx.strokeText(l, x, y);
+      ctx.strokeText(str, x, y);
       noShadow();
     } else if (!style.raised && style.box === 'none') {
       shadow();
     }
-    ctx.fillStyle = fill;
-    ctx.fillText(l, x, y);
+    ctx.fillStyle = faceColor;
+    ctx.fillText(str, x, y);
     noShadow();
-  });
+  };
+
+  if (anim === 'words' || anim === 'karaoke') {
+    // Word-level animations: lay words out exactly where the full line would put them,
+    // so nothing shifts as words appear or light up.
+    ctx.textAlign = 'left';
+    const times = wordTimes(j.lines, j.dur);
+    const spaceW = ctx.measureText(' ').width;
+    let k = 0;
+    let current = -1;
+    for (let q = 0; q < times.length; q++) if (j.rel >= times[q]) current = q;
+    j.lines.forEach((l, i) => {
+      const y = j.top + i * lineH + lineH / 2;
+      const lw = j.widths[i];
+      let x = style.align === 'left' ? j.cx : style.align === 'right' ? j.cx - lw : j.cx - lw / 2;
+      for (const word of l.split(' ').filter(Boolean)) {
+        const ww = ctx.measureText(word).width;
+        const since = j.rel - times[k];
+        if (anim === 'words') {
+          if (since > 0) {
+            const p = easeOut(since / 0.16);
+            ctx.save();
+            ctx.globalAlpha *= p;
+            const wx = x + ww / 2;
+            const s = 0.85 + 0.15 * p;
+            ctx.translate(wx, y + (1 - p) * fontPx * 0.25); ctx.scale(s, s); ctx.translate(-wx, -y);
+            paint(word, x, y, fill);
+            ctx.restore();
+          }
+        } else {
+          paint(word, x, y, k === current ? (style.hlColor || '#ffd60a') : fill);
+        }
+        x += ww + spaceW;
+        k++;
+      }
+    });
+  } else {
+    ctx.textAlign = style.align === 'left' ? 'left' : style.align === 'right' ? 'right' : 'center';
+    j.lines.forEach((l, i) => paint(l, j.cx, j.top + i * lineH + lineH / 2, fill));
+  }
   ctx.restore();
 }
 

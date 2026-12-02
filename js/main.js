@@ -378,7 +378,13 @@ function frame() {
         pctx.fillText('not in edit', H * 0.03, H * 0.03);
       }
       if (o !== null) drawCaptions(pctx, W, H, S.captions, S.style, o);
-      if (sample) drawCaptions(pctx, W, H, [SAMPLE], S.style, 1);
+      if (sample) {
+        // loop the sample so animations can be previewed
+        const animated = S.style.anim && S.style.anim !== 'none';
+        SAMPLE.dur = animated ? 3 : 1e9;
+        drawCaptions(pctx, W, H, [SAMPLE], S.style, animated ? (performance.now() / 1000) % 3.6 : 1);
+        if (animated) dirty = true;
+      }
       finishFrame(t, o);
       }
     }
@@ -389,7 +395,8 @@ requestAnimationFrame(frame);
 
 
 // ------------------------------------------------------------------ crop (whole video)
-const ASPECTS = { free: null, '16:9': 16 / 9, '9:16': 9 / 16, '1:1': 1, '4:5': 4 / 5, '4:3': 4 / 3 };
+// Landscape only: crops are never taller than they are wide.
+const ASPECTS = { free: null, '16:9': 16 / 9, '21:9': 21 / 9, '4:3': 4 / 3 };
 let cropAspect = 'free', cropDraft = null, cropBefore = null, cropDrag = null;
 function updateCropButton() {
   const b = $('#cropBtn');
@@ -400,6 +407,7 @@ function updateCropButton() {
 function startCrop() {
   if (!S.src || S.cropping) return;
   video.pause();
+  document.activeElement?.blur?.();
   S.cropping = true;
   cropBefore = snapshot();
   cropDraft = S.crop ? { ...S.crop } : { x: 0, y: 0, w: 1, h: 1 };
@@ -477,7 +485,8 @@ function cropHit(p) {
   const inX = p.x > c.x - tx && p.x < c.x + c.w + tx, inY = p.y > c.y - ty && p.y < c.y + c.h + ty;
   const edge = (T && inX ? 'n' : B && inX ? 's' : '') + (L && inY ? 'w' : Rr && inY ? 'e' : '');
   if (edge) return edge;
-  if (p.x > c.x && p.x < c.x + c.w && p.y > c.y && p.y < c.y + c.h) return 'move';
+  const full = c.w > 0.999 && c.h > 0.999;          // nothing cropped yet: dragging draws a new box
+  if (!full && p.x > c.x && p.x < c.x + c.w && p.y > c.y && p.y < c.y + c.h) return 'move';
   return 'new';
 }
 preview.addEventListener('pointerdown', (e) => {
@@ -532,6 +541,16 @@ preview.addEventListener('pointermove', (e) => {
     else if (horizOnly) { y = clamp(c0.y + c0.h / 2 - h / 2, 0, 1 - h); x = sx > 0 ? c0.x : c0.x + c0.w - w; }
     else { x = sx > 0 ? ax : ax - w; y = sy > 0 ? ay : ay - h; }
     x = clamp(x, 0, 1 - w); y = clamp(y, 0, 1 - h);
+  }
+  if (!A && mode !== 'move' && w > 0 && h > 0) {
+    // Free crop: allow any shape that is at least as wide as it is tall (in pixels).
+    const r = S.src.width / S.src.height;
+    if ((w * r) / h < 1) {
+      const nh = w * r;
+      const topEdge = mode === 'new' ? p.y < p0.y : mode.includes('n');
+      if (topEdge) y = y + h - nh;
+      h = nh;
+    }
   }
   if (w > 0.01 && h > 0.01) cropDraft = { x, y, w: Math.min(w, 1 - x), h: Math.min(h, 1 - y) };
   updateCropInfo(); dirty = true;
@@ -1146,7 +1165,8 @@ function syncStyleForm() {
   $('#posLabel').textContent = `${S.style.position[0].toUpperCase() + S.style.position.slice(1)} ${S.style.align === 'center' ? 'centre' : S.style.align}`;
   for (const el of styleForm.querySelectorAll('[data-when]')) {
     const w = el.dataset.when, neg = w.startsWith('!'), key = w.replace('!', '');
-    const val = key === 'box' ? S.style.box !== 'none' : !!S.style[key];
+    const val = key.includes('=') ? String(S.style[key.split('=')[0]]) === key.split('=')[1]
+      : key === 'box' ? S.style.box !== 'none' : !!S.style[key];
     el.classList.toggle('off', neg ? val : !val);
   }
 }
@@ -1171,7 +1191,7 @@ styleForm.addEventListener('change', () => { if (styleBefore) { pushUndo(styleBe
 $('#presets').addEventListener('click', (e) => {
   const p = e.target.dataset.preset; if (!p) return;
   // presets change the look, but keep your chosen colours
-  mutate(() => { S.style = { ...PRESETS[p], color: S.style.color, edgeAuto: S.style.edgeAuto, strokeColor: S.style.strokeColor }; });
+  mutate(() => { S.style = { ...PRESETS[p], color: S.style.color, edgeAuto: S.style.edgeAuto, strokeColor: S.style.strokeColor, anim: S.style.anim, hlColor: S.style.hlColor }; });
   styleChanged();
 });
 $('#swatches').addEventListener('click', (e) => {

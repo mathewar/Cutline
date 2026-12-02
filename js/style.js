@@ -21,6 +21,8 @@ export const DEFAULT_STYLE = {
   maxWidth: 84,       // % of width
   lineHeight: 1.15,
   fade: true,
+  anim: 'none',       // none | pop | slide | words | karaoke
+  hlColor: '#ffd60a', // highlight colour for 'karaoke'
 };
 
 export const PRESETS = {

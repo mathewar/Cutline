@@ -171,7 +171,8 @@ dialog h2 { margin: 0 0 12px; font-size: 16px; }
 .readspeed label { display: flex; align-items: center; gap: 6px; }
 .readspeed input { width: 110px; accent-color: var(--accent); }
 .readspeed output { color: var(--text); font-variant-numeric: tabular-nums; min-width: 64px; }
-.cropbar { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; background: rgba(21,23,28,.92); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; z-index: 3; }
+.cropbar { display: flex; gap: 12px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--bg2); min-height: 51px; }
+.cropping .transport { display: none; }
 .cropbar[hidden] { display: none; }
 .cropbar .lbl { font-weight: 700; }
 .cropping #preview { cursor: crosshair; }
