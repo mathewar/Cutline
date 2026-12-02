@@ -83,9 +83,9 @@
         </div>
         <form class="capentry" id="capForm" autocomplete="off">
           <input id="capInput" placeholder="Type a caption — Enter places it where you started typing  ( / to focus )" maxlength="240" spellcheck="true">
-          <div class="seg-toggle" role="group" title="What playback does while you type a caption">
-            <button type="button" id="capModePause" class="on" title="Pause on your first keystroke, resume on Enter">Pause</button>
+          <div class="seg-toggle" role="group" title="While the video is playing and you type a caption: Loop replays that moment until you press Enter; Live keeps playing. When paused, it stays paused.">
             <button type="button" id="capModeLive" title="Live captioning: keep playing while you type">Live</button>
+            <button type="button" id="capModeLoop" title="Loop: replay the moment you started typing until you press Enter, with your caption shown live">Loop</button>
           </div>
         </form>
       </div>
@@ -211,7 +211,8 @@
           <tr><td><kbd>C</kbd></td><td>Crop the whole video (Enter/Esc to finish)</td></tr>
           <tr><th colspan="2">Captions</th></tr>
           <tr><td><kbd>/</kbd> or <kbd>T</kbd></td><td>Focus caption box</td></tr>
-          <tr><td><kbd>Enter</kbd> (in box)</td><td>Place at the moment you started typing (Pause or Live mode)</td></tr>
+          <tr><td><kbd>Enter</kbd> (in box)</td><td>Place at the moment you started typing. Playing: Loop replays that moment until Enter (Live keeps going). Paused: stays paused.</td></tr>
+          <tr><td><kbd>Esc</kbd> (in box, Loop)</td><td>Stop looping without placing the caption</td></tr>
           <tr><td><kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>Place right after the previous caption</td></tr>
           <tr><td><kbd>Esc</kbd></td><td>Leave caption box</td></tr>
           <tr><td>Drag caption block</td><td>Move; drag its edges to retime; <kbd>Shift</kbd>-drag moves all later captions too</td></tr>
