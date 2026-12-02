@@ -38,8 +38,8 @@ export async function openSource(arg, videoEl) {
     input.dispose();
     throw new Error(`This browser can't decode the video codec (${await videoTrack.getCodec()}). Try Chrome or Edge, or a H.264 file.`);
   }
-  audioTrack = await input.getPrimaryAudioTrack().catch(() => null);
-  if (audioTrack && !(await audioTrack.canDecode().catch(() => false))) audioTrack = null;
+  // Audio is deliberately ignored: preview plays muted and exports are video-only.
+  audioTrack = null;
 
   const width = await videoTrack.getDisplayWidth();
   const height = await videoTrack.getDisplayHeight();
@@ -84,6 +84,7 @@ async function attachPreview(video, url, { isHls, crossOrigin }) {
   detachPreview(video);
   if (crossOrigin) video.crossOrigin = 'anonymous'; else video.removeAttribute('crossorigin');
   video.preload = 'auto';
+  video.muted = true;
   if (isHls && !video.canPlayType('application/vnd.apple.mpegurl')) {
     const { default: Hls } = await import('../vendor/hls.min.mjs');
     if (!Hls.isSupported()) throw new Error('HLS playback is not supported in this browser.');

@@ -1,48 +1,43 @@
 // Renders the kept ranges (+ burned-in captions) to an MP4 entirely in the browser using
 // WebCodecs via mediabunny. Only the needed parts of the source are read and decoded.
+// Video only: audio is not read or written.
 import {
-  Output, Mp4OutputFormat, BufferTarget, CanvasSource, AudioBufferSource,
-  CanvasSink, AudioBufferSink, QUALITY_MEDIUM,
-  getFirstEncodableVideoCodec, getFirstEncodableAudioCodec,
+  Output, Mp4OutputFormat, BufferTarget, CanvasSource, CanvasSink, QUALITY_MEDIUM,
+  getFirstEncodableVideoCodec,
 } from '../vendor/mediabunny.min.mjs';
 import { drawCaptions } from './captions.js';
+import { ensureFont } from './fonts.js';
 
 export const MAX_OUTPUT = 120;
 
-export async function exportMp4({ src, ranges, captions, style, maxHeight = 1080, onProgress, signal }) {
-  const { videoTrack, audioTrack, tOffset } = src;
+export async function exportMp4({ src, ranges, captions, style, crop = null, maxHeight = 1080, onProgress, signal }) {
+  const { videoTrack, tOffset } = src;
+  await ensureFont(style.font, style.weight);
 
-  // Output size: keep aspect, cap the short side at maxHeight, even dimensions.
-  const scale = Math.min(1, maxHeight / Math.min(src.width, src.height), 3840 / Math.max(src.width, src.height));
-  const W = even(src.width * scale), H = even(src.height * scale);
+  // Crop region in source pixels (whole frame if no crop).
+  const c = crop || { x: 0, y: 0, w: 1, h: 1 };
+  const cw = src.width * c.w, ch = src.height * c.h;
+  // Output size: keep the (cropped) aspect, cap the short side at maxHeight, even dimensions.
+  const scale = Math.min(1, maxHeight / Math.min(cw, ch), 3840 / Math.max(cw, ch));
+  const W = even(cw * scale), H = even(ch * scale);
   const fps = clampFps(src.fps);
 
   const vCodec = await getFirstEncodableVideoCodec(['avc', 'hevc', 'vp9', 'av1'], { width: W, height: H });
   if (!vCodec) throw new Error('This browser cannot encode video (WebCodecs). Use a recent Chrome, Edge or Safari.');
 
-  let aCodec = null, aInfo = null;
-  if (audioTrack) {
-    const ch = Math.min(2, await audioTrack.getNumberOfChannels());
-    const sr = await audioTrack.getSampleRate();
-    aInfo = { ch, sr };
-    aCodec = await getFirstEncodableAudioCodec(['aac', 'opus'], { numberOfChannels: ch, sampleRate: sr });
-  }
 
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
   const canvas = new OffscreenCanvas(W, H);
   const ctx = canvas.getContext('2d', { willReadFrequently: false });
   const vSource = new CanvasSource(canvas, { codec: vCodec, quality: QUALITY_MEDIUM, keyFrameInterval: 2 });
   output.addVideoTrack(vSource, { frameRate: fps });
-  let aSource = null;
-  if (aCodec) {
-    aSource = new AudioBufferSource({ codec: aCodec, quality: QUALITY_MEDIUM });
-    output.addAudioTrack(aSource);
-  }
   await output.start();
 
-  const vSink = new CanvasSink(videoTrack, { width: W, height: H, fit: 'contain', poolSize: 3 });
-  const aSink = aSource ? new AudioBufferSink(audioTrack) : null;
-  const contrast = new Map();
+  // Without a crop, let the decoder scale straight to the output size; with one,
+  // decode at full size and cut the region out (keeps the crop sharp).
+  const vSink = crop
+    ? new CanvasSink(videoTrack, { poolSize: 3 })
+    : new CanvasSink(videoTrack, { width: W, height: H, fit: 'fill', poolSize: 3 });
 
   const frameCounts = ranges.map(r => Math.max(1, Math.round((r.e - r.s) * fps)));
   const totalFrames = frameCounts.reduce((a, b) => a + b, 0);
@@ -53,7 +48,6 @@ export async function exportMp4({ src, ranges, captions, style, maxHeight = 1080
     for (let ri = 0; ri < ranges.length; ri++) {
       const r = ranges[ri];
       const n = frameCounts[ri];
-      const startFrame = frameIdx;
 
       // --- video: resample to constant frame rate
       const stamps = (function* () { for (let k = 0; k < n; k++) yield r.s + tOffset + k / fps; })();
@@ -62,8 +56,13 @@ export async function exportMp4({ src, ranges, captions, style, maxHeight = 1080
         const tOut = frameIdx / fps;
         ctx.fillStyle = '#000';
         ctx.fillRect(0, 0, W, H);
-        if (wc) ctx.drawImage(wc.canvas, 0, 0, W, H);
-        drawCaptions(ctx, W, H, captions, style, tOut, contrast);
+        if (wc) {
+          if (crop) {
+            const fw = wc.canvas.width, fh = wc.canvas.height;
+            ctx.drawImage(wc.canvas, c.x * fw, c.y * fh, c.w * fw, c.h * fh, 0, 0, W, H);
+          } else ctx.drawImage(wc.canvas, 0, 0, W, H);
+        }
+        drawCaptions(ctx, W, H, captions, style, tOut);
         await vSource.add(tOut, 1 / fps);
         frameIdx++;
         if (frameIdx % 5 === 0) {
@@ -71,27 +70,6 @@ export async function exportMp4({ src, ranges, captions, style, maxHeight = 1080
           onProgress?.({ p: frameIdx / totalFrames, frame: frameIdx, total: totalFrames, speed: (frameIdx / fps) / el });
         }
       }
-
-      // --- audio: exact sample count matching this range's frames (keeps A/V locked)
-      if (aSource) {
-        const segDur = n / fps;
-        const want = Math.round(segDur * aInfo.sr);
-        let got = 0;
-        const from = r.s + tOffset, to = from + segDur;
-        for await (const wb of aSink.buffers(from, to)) {
-          if (signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
-          const b = wb.buffer;
-          const sr = b.sampleRate;
-          let startF = Math.max(0, Math.round((from - wb.timestamp) * sr));
-          let endF = Math.min(b.length, Math.round((to - wb.timestamp) * sr));
-          endF = Math.min(endF, startF + (want - got));
-          if (endF <= startF) continue;
-          await aSource.add(slice(b, startF, endF, aInfo.ch));
-          got += endF - startF;
-        }
-        if (got < want) await aSource.add(silence(want - got, aInfo.sr, aInfo.ch));
-      }
-      void startFrame;
     }
     onProgress?.({ p: 1, frame: totalFrames, total: totalFrames, finalizing: true });
     await output.finalize();
@@ -101,23 +79,11 @@ export async function exportMp4({ src, ranges, captions, style, maxHeight = 1080
   }
   return {
     blob: new Blob([output.target.buffer], { type: 'video/mp4' }),
-    width: W, height: H, fps, codec: vCodec, audioCodec: aCodec,
+    width: W, height: H, fps, codec: vCodec,
     seconds: totalFrames / fps,
   };
 }
 
-function slice(buf, a, b, ch) {
-  const out = new AudioBuffer({ length: b - a, numberOfChannels: ch, sampleRate: buf.sampleRate });
-  for (let c = 0; c < ch; c++) {
-    const srcCh = buf.getChannelData(Math.min(c, buf.numberOfChannels - 1));
-    out.copyToChannel(srcCh.subarray(a, b), c);
-  }
-  return out;
-}
-
-function silence(len, sr, ch) {
-  return new AudioBuffer({ length: Math.max(1, len), numberOfChannels: ch, sampleRate: sr });
-}
 
 function even(x) { return Math.max(2, Math.round(x / 2) * 2); }
 function clampFps(f) {

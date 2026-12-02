@@ -11,17 +11,23 @@ You can also push the folder to a Git repo and import it in Vercel. Any other st
 ## How it works
 
 - `js/source.js` opens a `File` or URL with [mediabunny](https://mediabunny.dev) (WebCodecs). It reads byte ranges on demand, so file size doesn't matter. HLS `.m3u8` playlists are supported. Preview uses a `<video>` element, with hls.js for HLS in browsers that lack native support.
-- `js/analyze.js` builds the filmstrip and detects scene shifts. It samples about 700 key frames, which are cheap to decode, and adds uniform samples when key frames are sparse. Shifts are found with a colour histogram plus a luma grid, scored by robust z-score and local peaks.
+- `js/analyze.js` builds the filmstrip and detects scene shifts in passes:
+  - Key frames first, which are cheap to decode.
+  - Then optional denser passes: Fine (every ¼ s), Every frame, or "Scan view" for the zoomed-in range.
+  - Then each detected cut is pinned to the exact frame.
+  - Scores use a colour histogram plus a 16×9 brightness grid, compared against a time-based local threshold.
+  - It also finds dissolves and fades, and ignores single flashes.
 - `js/ranges.js` holds the kept-segment interval set and the source ⇄ output time mapping.
-- `js/captions.js` handles auto timing (about 15 chars/s, clamped to 1.2–7 s) and draws captions on a canvas. The same function draws the preview and the export.
+- `js/captions.js` handles auto timing (adjustable reading speed, 12 chars/s by default) and draws captions on a canvas. The same function draws the preview and the export.
+- `js/fonts.js` lists the open-licence (SIL OFL) caption fonts. They are copied from `@fontsource/*` at build time and served from this site. Chrome and Edge can also use installed fonts via the Local Font Access API.
 - `js/style.js` holds caption styles and presets, saved in the `cutline_style` cookie.
-- `js/export.js` resamples the kept ranges to constant fps, burns in the captions, and encodes H.264 + AAC (or Opus) into MP4 with WebCodecs.
+- `js/export.js` resamples the kept ranges to constant fps, applies the crop, burns in the captions, and encodes H.264 MP4 with WebCodecs. Audio is ignored on import and not exported.
 
 The project state for each video (kept ranges, markers, captions) autosaves to `localStorage`.
 
 ## Browser support
 
-Chrome or Edge (best), Safari 17+, and Firefox 130+. Firefox can't encode AAC, so its exports use Opus audio in MP4.
+Chrome or Edge (best), Safari 17+, and Firefox 130+.
 Stream links only work if the host sends CORS headers.
 
 Vendored: mediabunny 1.66 (MPL-2.0), hls.js (Apache-2.0). Licenses are in `vendor/`.
@@ -30,7 +36,7 @@ Vendored: mediabunny 1.66 (MPL-2.0), hls.js (Apache-2.0). Licenses are in `vendo
 
 Nothing you open, cut or caption is sent to the server that hosts this app.
 
-- **Requests to the app's own server:** only `GET` requests for its static files (HTML, CSS, JS). They have no request bodies and no query strings. There's no API, no serverless function, no analytics, and no third-party script or font.
+- **Requests to the app's own server:** only `GET` requests for its static files (HTML, CSS, JS). They have no request bodies and no query strings. There's no API, no serverless function, no analytics, and no third-party script or font. The caption fonts are served from this site.
 - **Video:** local files are read with `File`/`Blob` APIs and never uploaded. A stream link is fetched by the browser straight from the host you pasted. It doesn't go through this server.
 - **What stays on the device:**
   - `localStorage`: the autosaved edit for each video (kept segments, markers, captions).

@@ -1,17 +1,23 @@
 // Caption model (timed on the OUTPUT timeline), automatic timing, and canvas rendering.
 // The same draw function is used for live preview and for the exported MP4, so what you
 // see is what you get.
-import { fontCss } from './style.js';
+import { fontCss, effectiveWeight } from './fonts.js';
 
 let nextId = 1;
 export const newId = () => `c${Date.now().toString(36)}${(nextId++).toString(36)}`;
 
-/** Natural on-screen time for a caption, from its length (reading speed ~15 chars/s). */
+// Reading speed in characters per second (adjustable in the Captions tab).
+export const DEFAULT_CPS = 12;
+let cps = DEFAULT_CPS;
+export function setReadingSpeed(v) { cps = clamp(+v || DEFAULT_CPS, 5, 25); }
+export const readingSpeed = () => cps;
+
+/** Natural on-screen time for a caption, from its length and the reading speed. */
 export function readTime(text) {
   const t = text.replace(/\|/g, ' ').trim();
   const words = t ? t.split(/\s+/).length : 0;
-  const secs = Math.max(0.6 + t.length / 15, 0.4 + words * 0.32);
-  return clamp(secs, 1.2, 7);
+  const secs = Math.max(0.5 + t.length / cps, 0.3 + words * (4.6 / cps));
+  return clamp(secs, 1.2, 9);
 }
 
 /**
@@ -43,26 +49,20 @@ export function placeCaption(captions, text, start, outDuration) {
 }
 
 /**
- * Lay a whole script (one caption per line) across the output.
- * If the script reads faster than the video, captions are centred in equal slots with gaps;
- * if it's longer, all durations are compressed proportionally.
+ * Lay a whole script (one caption per line) out back-to-back, each at its natural
+ * reading time, starting at `start` (output seconds). Captions are then moved into
+ * place by dragging. Returns the captions and where the run ends.
  */
-export function layoutScript(lines, outDuration) {
+export function layoutScript(lines, start = 0) {
   const texts = lines.map(l => l.trim()).filter(Boolean);
-  if (!texts.length || outDuration <= 0) return { captions: [], compressed: 1 };
-  const nat = texts.map(readTime);
-  const total = nat.reduce((a, b) => a + b, 0);
   const caps = [];
-  if (total <= outDuration) {
-    const gap = (outDuration - total) / texts.length;
-    let t = gap / 2;
-    texts.forEach((text, i) => { caps.push({ id: newId(), text, start: t, dur: nat[i] }); t += nat[i] + gap; });
-    return { captions: caps, compressed: 1 };
+  let t = Math.max(0, start);
+  for (const text of texts) {
+    const dur = readTime(text);
+    caps.push({ id: newId(), text, start: t, dur });
+    t += dur;
   }
-  const k = outDuration / total;
-  let t = 0;
-  texts.forEach((text, i) => { const d = nat[i] * k; caps.push({ id: newId(), text, start: t, dur: d }); t += d; });
-  return { captions: caps, compressed: k };
+  return { captions: caps, end: t };
 }
 
 export function activeCaptions(captions, t) {
@@ -70,19 +70,6 @@ export function activeCaptions(captions, t) {
 }
 
 // ---------------------------------------------------------------- rendering
-
-const lumCanvas = new OffscreenCanvas(16, 4);
-const lumCtx = lumCanvas.getContext('2d', { willReadFrequently: true });
-
-function regionLuminance(srcCanvas, x, y, w, h) {
-  try {
-    lumCtx.drawImage(srcCanvas, Math.max(0, x), Math.max(0, y), Math.max(1, w), Math.max(1, h), 0, 0, 16, 4);
-    const d = lumCtx.getImageData(0, 0, 16, 4).data;
-    let s = 0;
-    for (let i = 0; i < d.length; i += 4) s += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
-    return s / (d.length / 4) / 255;
-  } catch { return 0.3; } // tainted canvas etc. — assume darkish
-}
 
 function wrap(ctx, text, maxW) {
   const out = [];
@@ -101,13 +88,12 @@ function wrap(ctx, text, maxW) {
 
 /**
  * Draw every caption active at output time t onto ctx (which already holds the frame).
- * `contrast` is a Map persisted across frames so auto-contrast has hysteresis (no flicker).
  */
-export function drawCaptions(ctx, W, H, captions, style, t, contrast) {
+export function drawCaptions(ctx, W, H, captions, style, t) {
   const active = activeCaptions(captions, t);
   if (!active.length) return;
   const fontPx = Math.max(8, H * style.size / 100);
-  const font = `${style.weight} ${fontPx}px ${fontCss(style)}`;
+  const font = `${effectiveWeight(style.font, style.weight)} ${fontPx}px ${fontCss(style.font)}`;
   const lineH = fontPx * style.lineHeight;
   const maxW = W * style.maxWidth / 100;
   const margin = H * style.margin / 100;
@@ -124,36 +110,30 @@ export function drawCaptions(ctx, W, H, captions, style, t, contrast) {
     else if (style.position === 'middle') top = (H - blockH) / 2;
     else top = H - margin - blockH;
     const bw = Math.max(...widths);
-    const cx = style.align === 'left' ? (W - maxW) / 2 : W / 2;
-    const bx = style.align === 'left' ? cx : cx - bw / 2;
-    let dark = false;
-    if (style.autoContrast) {
-      const lum = regionLuminance(ctx.canvas, bx, top, bw, blockH);
-      const prev = contrast?.get(c.id);
-      dark = prev === undefined ? lum > 0.56 : (prev ? lum > 0.46 : lum > 0.64);
-      contrast?.set(c.id, dark);
-    }
+    // cx = the x the text is anchored to (left edge, centre, or right edge)
+    const cx = style.align === 'left' ? (W - maxW) / 2 : style.align === 'right' ? (W + maxW) / 2 : W / 2;
+    const bx = style.align === 'left' ? cx : style.align === 'right' ? cx - bw : cx - bw / 2;
     const fadeIn = style.fade ? (t - c.start) / 0.18 : 1;
     const fadeOut = style.fade ? (c.start + c.dur - t) / 0.18 : 1;
-    return { lines, widths, top, cx, bx, bw, blockH, dark, alpha: clamp(Math.min(fadeIn, fadeOut), 0, 1) };
+    return { lines, widths, top, cx, bx, bw, blockH, alpha: clamp(Math.min(fadeIn, fadeOut), 0, 1) };
   });
 
   for (const j of jobs) drawBlock(ctx, W, j, style, fontPx, font, lineH);
 }
 
 function drawBlock(ctx, W, j, style, fontPx, font, lineH) {
-  const auto = style.autoContrast;
-  const fill = auto ? (j.dark ? '#111111' : '#ffffff') : style.color;
-  const manualEdge = style.edgeAuto ? (luma(style.color) > 0.55 ? '#000000' : '#ffffff') : style.strokeColor;
-  const edge = auto ? (j.dark ? '#ffffff' : '#000000') : manualEdge;
-  const boxRGB = auto ? (j.dark ? '255,255,255' : '0,0,0') : hexToRgb(manualEdge);
+  const fill = style.color;
+  // Outline / box colour: either chosen, or automatically the opposite of the text colour.
+  const edge = style.edgeAuto ? (luma(style.color) > 0.55 ? '#000000' : '#ffffff') : style.strokeColor;
+  const lightEdge = luma(edge) > 0.55;
+  const boxRGB = hexToRgb(edge);
   const op = style.boxOpacity / 100;
 
   ctx.save();
   ctx.globalAlpha = j.alpha;
   ctx.font = font;
   ctx.textBaseline = 'middle';
-  ctx.textAlign = style.align === 'left' ? 'left' : 'center';
+  ctx.textAlign = style.align === 'left' ? 'left' : style.align === 'right' ? 'right' : 'center';
   ctx.lineJoin = 'round';
   ctx.miterLimit = 2;
 
@@ -166,7 +146,7 @@ function drawBlock(ctx, W, j, style, fontPx, font, lineH) {
     ctx.fillStyle = `rgba(${boxRGB},${op})`;
     j.lines.forEach((l, i) => {
       const w = j.widths[i];
-      const x = style.align === 'left' ? j.cx - padX : j.cx - w / 2 - padX;
+      const x = style.align === 'left' ? j.cx - padX : style.align === 'right' ? j.cx - w - padX : j.cx - w / 2 - padX;
       const y = j.top + i * lineH - padY;
       roundRect(ctx, x, y, w + padX * 2, lineH + padY * 2, fontPx * 0.18);
     });
@@ -175,7 +155,7 @@ function drawBlock(ctx, W, j, style, fontPx, font, lineH) {
   const sw = fontPx * style.stroke / 100;
   const shadow = () => {
     if (style.shadow === 'none') return;
-    ctx.shadowColor = j.dark && auto ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.65)';
+    ctx.shadowColor = lightEdge ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.65)';
     ctx.shadowBlur = style.shadow === 'soft' ? fontPx * 0.22 : 0;
     ctx.shadowOffsetX = ctx.shadowOffsetY = fontPx * (style.shadow === 'soft' ? 0.04 : 0.07);
   };
@@ -190,7 +170,7 @@ function drawBlock(ctx, W, j, style, fontPx, font, lineH) {
       const steps = Math.min(40, Math.max(2, Math.round(depth)));
       const a = style.raisedAngle * Math.PI / 180;
       const dx = Math.cos(a) * depth / steps, dy = Math.sin(a) * depth / steps;
-      ctx.fillStyle = auto ? (j.dark ? '#9aa0aa' : '#000000') : shade(edge, 1);
+      ctx.fillStyle = lightEdge ? '#9aa0aa' : shade(edge, 1);
       ctx.strokeStyle = ctx.fillStyle;
       ctx.lineWidth = sw;
       for (let s = steps; s >= 1; s--) {

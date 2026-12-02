@@ -1,26 +1,13 @@
-// Caption style model, presets, and cookie persistence.
-
-export const FONTS = [
-  { id: 'system', label: 'System Sans', css: 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' },
-  { id: 'helvetica', label: 'Helvetica / Arial', css: '"Helvetica Neue", Helvetica, Arial, sans-serif' },
-  { id: 'impact', label: 'Impact', css: 'Impact, "Haettenschweiler", "Arial Narrow Bold", sans-serif' },
-  { id: 'arialblack', label: 'Arial Black', css: '"Arial Black", "Arial Bold", Gadget, sans-serif' },
-  { id: 'georgia', label: 'Georgia (serif)', css: 'Georgia, "Times New Roman", serif' },
-  { id: 'palatino', label: 'Palatino (serif)', css: '"Palatino Linotype", Palatino, "Book Antiqua", serif' },
-  { id: 'mono', label: 'Monospace', css: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace' },
-  { id: 'trebuchet', label: 'Trebuchet', css: '"Trebuchet MS", "Lucida Grande", sans-serif' },
-  { id: 'comic', label: 'Comic / casual', css: '"Comic Sans MS", "Comic Neue", "Chalkboard SE", cursive' },
-];
+// Caption style model, presets, and cookie persistence. Fonts live in fonts.js.
 
 export const DEFAULT_STYLE = {
-  font: 'system',
+  font: 'inter',
   size: 6,            // % of video height
   weight: 800,
   uppercase: false,
   color: '#ffffff',
   strokeColor: '#000000',
-  edgeAuto: true,     // with a custom text colour, pick a contrasting outline/box colour
-  autoContrast: true, // pick light/dark text from what's behind it
+  edgeAuto: true,     // outline/box colour = automatic opposite of the text colour
   stroke: 14,         // outline width, % of font size
   shadow: 'soft',     // none | soft | hard
   raised: false,      // offset 3-D extrusion
@@ -38,8 +25,8 @@ export const DEFAULT_STYLE = {
 
 export const PRESETS = {
   clean:   { ...DEFAULT_STYLE },
-  outline: { ...DEFAULT_STYLE, font: 'arialblack', stroke: 22, shadow: 'none', uppercase: true },
-  raised:  { ...DEFAULT_STYLE, font: 'impact', weight: 400, raised: true, raisedDepth: 8, stroke: 8, shadow: 'hard', uppercase: true, size: 7.5 },
+  outline: { ...DEFAULT_STYLE, font: 'archivo-black', stroke: 22, shadow: 'none', uppercase: true },
+  raised:  { ...DEFAULT_STYLE, font: 'anton', weight: 400, raised: true, raisedDepth: 8, stroke: 8, shadow: 'hard', uppercase: true, size: 7.5 },
   boxed:   { ...DEFAULT_STYLE, box: 'box', stroke: 0, shadow: 'none', weight: 600, size: 5 },
   band:    { ...DEFAULT_STYLE, box: 'band', stroke: 0, shadow: 'none', weight: 600, size: 5, boxOpacity: 62, margin: 6 },
 };
@@ -51,6 +38,7 @@ export function loadStyle() {
     const m = document.cookie.split('; ').find(c => c.startsWith(COOKIE + '='));
     if (!m) return { ...DEFAULT_STYLE };
     const saved = JSON.parse(decodeURIComponent(m.slice(COOKIE.length + 1)));
+    delete saved.autoContrast; // removed option
     return { ...DEFAULT_STYLE, ...saved };
   } catch { return { ...DEFAULT_STYLE }; }
 }
@@ -64,6 +52,3 @@ export function saveStyle(style) {
   document.cookie = `${COOKIE}=${v}; Max-Age=${60 * 60 * 24 * 365}; Path=/; SameSite=Lax${secure}`;
 }
 
-export function fontCss(style) {
-  return (FONTS.find(f => f.id === style.font) || FONTS[0]).css;
-}

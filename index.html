@@ -21,12 +21,17 @@
         <button class="btn ghost" type="submit">Load</button>
       </form>
     </div>
+    <div class="undo">
+      <button class="btn ghost small" id="undoBtn" title="Undo (Ctrl/⌘+Z)" disabled>↶ Undo</button>
+      <button class="btn ghost small" id="redoBtn" title="Redo (Ctrl/⌘+Shift+Z)" disabled>↷ Redo</button>
+    </div>
     <div id="srcInfo" class="srcinfo"></div>
     <div class="spacer"></div>
     <div class="meter" id="meter" title="Length of the exported video (max 2:00)">
       <div class="meter-bar"><div id="meterFill"></div></div>
       <span id="meterText">0:00 / 2:00</span>
     </div>
+    <button class="btn" id="cropBtn" title="Crop the whole video (C)">Crop</button>
     <select id="resSelect" title="Export resolution (short side)">
       <option value="1080">1080p</option>
       <option value="720">720p</option>
@@ -47,6 +52,20 @@
           </div>
         </div>
         <div class="badge" id="modeBadge">EDIT PREVIEW</div>
+        <div class="cropbar" id="cropBar" hidden>
+          <span class="lbl">Crop</span>
+          <div class="seg-toggle" id="cropAspect" role="group">
+            <button data-a="free" class="on">Free</button>
+            <button data-a="16:9">16:9</button>
+            <button data-a="9:16">9:16</button>
+            <button data-a="1:1">1:1</button>
+            <button data-a="4:5">4:5</button>
+            <button data-a="4:3">4:3</button>
+          </div>
+          <span class="muted small" id="cropInfo"></span>
+          <button class="btn ghost small" id="cropReset">Reset</button>
+          <button class="btn primary small" id="cropDone">Done</button>
+        </div>
         <div class="busy" id="busy" hidden><div class="spinner"></div><span id="busyText">Opening…</span></div>
       </div>
       <video id="video" playsinline></video>
@@ -65,8 +84,11 @@
           <button id="modeSource" title="Play the full source (Tab)">Source</button>
         </div>
         <form class="capentry" id="capForm" autocomplete="off">
-          <input id="capInput" placeholder="Type a caption — Enter drops it at the playhead  ( / to focus )" maxlength="240" spellcheck="true">
-          <label class="chk" title="Pause while you type, resume when you press Enter"><input type="checkbox" id="pauseTyping" checked> pause while typing</label>
+          <input id="capInput" placeholder="Type a caption — Enter places it where you started typing  ( / to focus )" maxlength="240" spellcheck="true">
+          <div class="seg-toggle" role="group" title="What playback does while you type a caption">
+            <button type="button" id="capModePause" class="on" title="Pause on your first keystroke, resume on Enter">Pause</button>
+            <button type="button" id="capModeLive" title="Live captioning: keep playing while you type">Live</button>
+          </div>
         </form>
       </div>
     </section>
@@ -79,13 +101,19 @@
       </nav>
 
       <div class="tab" id="tab-captions">
+        <div class="readspeed">
+          <label title="How long each caption stays on screen, from its length">Reading speed
+            <input type="range" id="cpsRange" min="6" max="20" step="1"><output id="cpsOut"></output>
+          </label>
+          <button class="btn ghost small" id="retime" title="Re-time existing captions to this speed (captions you resized by hand keep their length)">Apply to existing</button>
+        </div>
         <div class="cap-list" id="capList"><p class="muted pad">No captions yet. Type in the box under the video, or paste a script below.</p></div>
         <details class="script" id="scriptBox">
           <summary>Script mode — paste a whole narrative</summary>
-          <textarea id="scriptText" rows="7" placeholder="One caption per line.&#10;Use | inside a line to force a line break.&#10;&#10;Timings are worked out from text length and spread across the edited video."></textarea>
+          <textarea id="scriptText" rows="7" placeholder="One caption per line.&#10;Use | inside a line to force a line break.&#10;&#10;Captions are laid back-to-back at natural reading speed. Drag them into place on the Output track (Shift-drag moves everything after it too)."></textarea>
           <div class="row">
-            <button class="btn" id="scriptLayout" title="Replace all captions, spread evenly across the output">Lay out across video</button>
-            <button class="btn ghost" id="scriptAppend" title="Add after the last caption at natural reading speed">Append after last</button>
+            <button class="btn" id="scriptLayout" title="Replace all captions: one after another from the start of the edit">Lay out in sequence</button>
+            <button class="btn ghost" id="scriptAppend" title="Add one after another, after the last caption">Append after last</button>
           </div>
           <p class="muted small" id="scriptNote"></p>
         </details>
@@ -102,6 +130,7 @@
         </div>
         <div class="form" id="styleForm">
           <label>Font<select data-k="font" id="fontSelect"></select></label>
+          <p class="muted small" id="fontNote"></p>
           <label>Size <output data-o="size"></output><input type="range" data-k="size" min="2" max="14" step="0.25"></label>
           <label>Weight<select data-k="weight"><option value="400">Regular</option><option value="600">Semibold</option><option value="800">Bold</option><option value="900">Black</option></select></label>
           <label class="chk"><input type="checkbox" data-k="uppercase"> UPPERCASE</label>
@@ -109,7 +138,6 @@
           <div class="colorrow">
             <span class="lbl-sm">Text colour</span>
             <div class="swatches" id="swatches">
-              <button type="button" data-color="auto" class="auto" title="Auto: white or black, picked from the picture behind each caption">Auto</button>
               <button type="button" data-color="#ffffff" style="--c:#ffffff" title="White"></button>
               <button type="button" data-color="#ffd60a" style="--c:#ffd60a" title="Yellow"></button>
               <button type="button" data-color="#111111" style="--c:#111111" title="Black"></button>
@@ -120,10 +148,8 @@
               <label class="custom" title="Any colour"><input type="color" data-k="color" id="textColor"></label>
             </div>
           </div>
-          <div class="pair" data-when="!autoContrast">
-            <label class="chk"><input type="checkbox" data-k="edgeAuto"> Auto outline / box colour</label>
-            <label data-when="!edgeAuto">Outline / box<input type="color" data-k="strokeColor"></label>
-          </div>
+          <label class="chk"><input type="checkbox" data-k="edgeAuto"> Outline / box colour: automatic (opposite of text)</label>
+          <label data-when="!edgeAuto">Outline / box colour<input type="color" data-k="strokeColor"></label>
           <label>Outline <output data-o="stroke"></output><input type="range" data-k="stroke" min="0" max="40" step="1"></label>
           <label>Shadow<select data-k="shadow"><option value="none">None</option><option value="soft">Soft</option><option value="hard">Hard offset</option></select></label>
           <label class="chk"><input type="checkbox" data-k="raised"> Raised lettering (offset extrusion)</label>
@@ -134,10 +160,23 @@
           <label>Background<select data-k="box"><option value="none">None</option><option value="box">Box per line</option><option value="band">Full-width band</option></select></label>
           <label data-when="box">Background opacity <output data-o="boxOpacity"></output><input type="range" data-k="boxOpacity" min="10" max="100" step="1"></label>
           <hr>
-          <label>Position<select data-k="position"><option value="bottom">Bottom</option><option value="middle">Middle</option><option value="top">Top</option></select></label>
+          <div class="posrow">
+            <span class="lbl-sm">Position</span>
+            <div class="posgrid" id="posGrid" title="Where captions sit on the frame">
+              <button type="button" data-pos="top" data-al="left" title="Top left"></button>
+              <button type="button" data-pos="top" data-al="center" title="Top centre"></button>
+              <button type="button" data-pos="top" data-al="right" title="Top right"></button>
+              <button type="button" data-pos="middle" data-al="left" title="Middle left"></button>
+              <button type="button" data-pos="middle" data-al="center" title="Middle (vertical centre)"></button>
+              <button type="button" data-pos="middle" data-al="right" title="Middle right"></button>
+              <button type="button" data-pos="bottom" data-al="left" title="Bottom left"></button>
+              <button type="button" data-pos="bottom" data-al="center" title="Bottom centre"></button>
+              <button type="button" data-pos="bottom" data-al="right" title="Bottom right"></button>
+            </div>
+            <span class="muted small" id="posLabel"></span>
+          </div>
           <label>Edge offset <output data-o="margin"></output><input type="range" data-k="margin" min="0" max="40" step="0.5"></label>
           <label>Max width <output data-o="maxWidth"></output><input type="range" data-k="maxWidth" min="30" max="100" step="1"></label>
-          <label>Align<select data-k="align"><option value="center">Centre</option><option value="left">Left</option></select></label>
           <label class="chk"><input type="checkbox" data-k="fade"> Fade in / out</label>
         </div>
         <p class="muted small">Your style is saved in a cookie on this device and used next time.</p>
@@ -149,7 +188,7 @@
           <tr><th colspan="2">Playback</th></tr>
           <tr><td><kbd>Space</kbd></td><td>Play / pause</td></tr>
           <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Step one frame</td></tr>
-          <tr><td><kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd></td><td>Jump 1 s (<kbd>Alt</kbd>: 10 s)</td></tr>
+          <tr><td><kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd></td><td>Jump 1 s, or one snap step when Snap is on (<kbd>Alt</kbd>: 10 s)</td></tr>
           <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Previous / next marker (scene shift)</td></tr>
           <tr><td><kbd>Tab</kbd></td><td>Toggle Edit ⇄ Source preview</td></tr>
           <tr><th colspan="2">Selecting segments</th></tr>
@@ -157,15 +196,19 @@
           <tr><td><kbd>X</kbd></td><td>Drop the segment under the playhead</td></tr>
           <tr><td><kbd>M</kbd></td><td>Add a marker (key frame) at the playhead</td></tr>
           <tr><td><kbd>Backspace</kbd></td><td>Remove the nearest marker</td></tr>
-          <tr><td><kbd>I</kbd> then <kbd>O</kbd></td><td>Keep everything from in-point to out-point</td></tr>
+          <tr><td><kbd>I</kbd> then <kbd>O</kbd></td><td>Keep in-point to out-point (length rounds to the snap step)</td></tr>
+          <tr><td><kbd>F</kbd> / <kbd>Shift</kbd>+<kbd>F</kbd></td><td>Keep a fixed-length clip (snap step, or 5 s) after / before the playhead</td></tr>
+          <tr><td><kbd>G</kbd> / <kbd>Shift</kbd>+<kbd>G</kbd></td><td>Next / previous snap setting</td></tr>
+          <tr><td><kbd>R</kbd></td><td>Scan the zoomed-in view frame by frame</td></tr>
           <tr><td>Drag on green lane</td><td>Paint keep (<kbd>Shift</kbd>-drag: erase)</td></tr>
           <tr><td>Wheel / pinch on timeline</td><td>Zoom; <kbd>Shift</kbd>+wheel pans</td></tr>
+          <tr><td><kbd>C</kbd></td><td>Crop the whole video (Enter/Esc to finish)</td></tr>
           <tr><th colspan="2">Captions</th></tr>
           <tr><td><kbd>/</kbd> or <kbd>T</kbd></td><td>Focus caption box</td></tr>
-          <tr><td><kbd>Enter</kbd> (in box)</td><td>Place at the moment you started typing</td></tr>
+          <tr><td><kbd>Enter</kbd> (in box)</td><td>Place at the moment you started typing (Pause or Live mode)</td></tr>
           <tr><td><kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>Place right after the previous caption</td></tr>
           <tr><td><kbd>Esc</kbd></td><td>Leave caption box</td></tr>
-          <tr><td>Drag caption block</td><td>Move; drag its edges to retime</td></tr>
+          <tr><td>Drag caption block</td><td>Move; drag its edges to retime; <kbd>Shift</kbd>-drag moves all later captions too</td></tr>
           <tr><th colspan="2">General</th></tr>
           <tr><td><kbd>Ctrl/⌘</kbd>+<kbd>Z</kbd></td><td>Undo (<kbd>Shift</kbd> to redo)</td></tr>
           <tr><td><kbd>Ctrl/⌘</kbd>+<kbd>E</kbd></td><td>Export</td></tr>
@@ -178,8 +221,30 @@
     <div class="tl-bar">
       <span class="lbl">Source</span>
       <span id="anaStatus" class="muted small"></span>
-      <label class="sens" title="How eagerly scene shifts are auto-marked">Auto-mark
+      <label class="sens" title="How eagerly scene shifts are auto-marked — right = finer">Auto-mark
         <input type="range" id="sens" min="0" max="1" step="0.01" value="0.5">
+      </label>
+      <label class="sens" title="How densely the video is analysed for scene shifts">Detail
+        <select id="detailSel">
+          <option value="normal">Normal</option>
+          <option value="fine">Fine (¼ s)</option>
+          <option value="frame">Every frame</option>
+        </select>
+      </label>
+      <button class="btn ghost small" id="scanView" title="Analyse every frame in the zoomed-in part of the timeline (R)">Scan view</button>
+      <label class="sens" title="Snap to a time grid, markers and clip edges (G cycles; hold Ctrl/⌘ while dragging to bypass)">Snap
+        <select id="snapSel">
+          <option value="0">Off</option>
+          <option value="frame">1 frame</option>
+          <option value="0.5">0.5 s</option>
+          <option value="1">1 s</option>
+          <option value="2">2 s</option>
+          <option value="5">5 s</option>
+          <option value="10">10 s</option>
+          <option value="15">15 s</option>
+          <option value="30">30 s</option>
+          <option value="60">1 min</option>
+        </select>
       </label>
       <button class="btn ghost small" id="keepAll" title="Keep every segment">Keep all</button>
       <button class="btn ghost small" id="keepNone" title="Drop every segment">Clear</button>
