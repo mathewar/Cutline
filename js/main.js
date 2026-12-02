@@ -394,7 +394,8 @@ let cropAspect = 'free', cropDraft = null, cropBefore = null, cropDrag = null;
 function updateCropButton() {
   const b = $('#cropBtn');
   b.classList.toggle('on', !!S.crop || S.cropping);
-  b.textContent = S.crop ? `Crop: ${Math.round(S.crop.w * (S.src?.width || 0))}×${Math.round(S.crop.h * (S.src?.height || 0))}` : 'Crop';
+  b.textContent = S.crop ? 'Crop ✓' : 'Crop';
+  b.title = S.crop ? `Cropped to ${Math.round(S.crop.w * (S.src?.width || 0))}×${Math.round(S.crop.h * (S.src?.height || 0))} px — click to change (C)` : 'Crop the whole video (C)';
 }
 function startCrop() {
   if (!S.src || S.cropping) return;
