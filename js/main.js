@@ -5,6 +5,7 @@ import { placeCaption, layoutScript, readTime, drawCaptions, activeCaptions, fmt
 import { loadStyle, saveStyle, DEFAULT_STYLE, PRESETS } from './style.js';
 import { BUNDLED, SYSTEM, registerBundledFonts, ensureFont, canUseLocalFonts, listLocalFamilies, fontLabel } from './fonts.js';
 import { exportMp4, MAX_OUTPUT } from './export.js';
+import * as ST from './story.js';
 
 const $ = (s) => document.querySelector(s);
 const video = $('#video');
@@ -37,6 +38,9 @@ const S = {
   selCap: null,
   crop: null,           // {x,y,w,h} normalised to the source frame, or null
   cropping: false,
+  workflow: 'trim',     // 'trim' (keep/drop parts of the source) | 'story' (script first, fill slots)
+  beats: [],            // story slots: {id, line, clips:[{s,len}]}
+  selBeat: null,
 };
 setReadingSpeed(pref.get('cps', DEFAULT_CPS));
 const undoStack = [], redoStack = [];
@@ -44,6 +48,7 @@ let dirty = true;
 
 window.cutline = S; // handy for debugging in devtools
 window.cutlineIdle = () => anChain; // resolves when queued scene analysis has finished
+window.cutlineStory = ST;           // story helpers, for debugging
 
 // ------------------------------------------------------------------ helpers
 function toast(msg, kind = '', ms = 4200) {
@@ -53,7 +58,7 @@ function toast(msg, kind = '', ms = 4200) {
   $('#toasts').appendChild(el);
   setTimeout(() => el.remove(), ms);
 }
-const outDuration = () => R.totalDuration(S.ranges);
+const outDuration = () => S.workflow === 'story' ? ST.storyDuration(S.beats) : R.totalDuration(S.ranges);
 const fps = () => S.src?.fps || 30;
 const marks = () => {
   const auto = S.autoMarks.filter(t => !S.removedAuto.some(r => Math.abs(r - t) < 1e-3));
@@ -68,10 +73,11 @@ function segmentAt(t) {
 
 // ------------------------------------------------------------------ undo / redo
 // Covers kept segments, markers, captions and caption style.
-const snapshot = () => JSON.stringify({ r: S.ranges, u: S.userMarks, a: S.removedAuto, c: S.captions, st: S.style, cr: S.crop });
+const snapshot = () => JSON.stringify({ r: S.ranges, u: S.userMarks, a: S.removedAuto, c: S.captions, st: S.style, cr: S.crop, b: S.beats, sc: $('#storyText').value });
 function restore(js) {
   const o = JSON.parse(js);
   S.ranges = o.r; S.userMarks = o.u; S.removedAuto = o.a; S.captions = o.c;
+  S.beats = o.b || []; $('#storyText').value = o.sc ?? ST.beatsToScript(S.beats);
   if (JSON.stringify(o.cr ?? null) !== JSON.stringify(S.crop)) { S.crop = o.cr ?? null; sizePreview(); updateCropButton(); }
   if (o.st && JSON.stringify(o.st) !== JSON.stringify(S.style)) {
     S.style = o.st; saveStyle(S.style); syncStyleForm();
@@ -104,6 +110,8 @@ function changed() {
   updateMeter();
   updateUndoButtons();
   renderCapList();
+  updateStorySummary();
+  if (isStory() && S.mode === 'edit' && video.paused && S.src) storySeek(story.o);
   drawTimelines();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveProject, 400);
@@ -113,7 +121,8 @@ function saveProject() {
   try {
     localStorage.setItem('cutline:' + S.src.id, JSON.stringify({
       ranges: S.ranges, userMarks: S.userMarks, removedAuto: S.removedAuto,
-      captions: S.captions, crop: S.crop, script: $('#scriptText').value, savedAt: Date.now(),
+      captions: S.captions, crop: S.crop, script: $('#scriptText').value,
+      workflow: S.workflow, beats: S.beats, storyText: $('#storyText').value, savedAt: Date.now(),
     }));
   } catch { /* quota — ignore */ }
 }
@@ -132,7 +141,9 @@ async function open(arg) {
     const src = await openSource(arg, video);
     S.src = src;
     if (S.cropping) endCrop();
-    Object.assign(S, { an: new Analyzer(src), autoMarks: [], removedAuto: [], userMarks: [], ranges: [], captions: [], inPoint: null, selCap: null, crop: null });
+    Object.assign(S, { an: new Analyzer(src), autoMarks: [], removedAuto: [], userMarks: [], ranges: [], captions: [], inPoint: null, selCap: null, crop: null, beats: [], selBeat: null });
+    Object.assign(story, { idx: 0, o: 0, srcT: 0 });
+    $('#storyText').value = '';
     undoStack.length = redoStack.length = 0;
     S.view = { s: 0, e: src.duration };
     const saved = loadProject(src.id);
@@ -140,10 +151,12 @@ async function open(arg) {
       S.ranges = saved.ranges || []; S.userMarks = saved.userMarks || [];
       S.removedAuto = saved.removedAuto || []; S.captions = saved.captions || []; S.crop = saved.crop || null;
       $('#scriptText').value = saved.script || '';
+      S.beats = saved.beats || []; $('#storyText').value = saved.storyText ?? ST.beatsToScript(S.beats);
       toast('Restored your previous edit of this video.');
     } else if (src.duration <= MAX_OUTPUT) {
       S.ranges = [{ s: 0, e: src.duration }];
     }
+    setWorkflow(saved?.workflow || 'trim');
     document.body.classList.add('has-video');
     $('#emptyState').classList.add('hidden');
     $('#exportBtn').disabled = false;
@@ -271,7 +284,7 @@ function snapLen(t0, t, secPerPx, bypass) {
 }
 
 // ------------------------------------------------------------------ playback
-function curOut() { return R.srcToOutSnap(S.ranges, video.currentTime); }
+function curOut() { return isStory() ? storyOut() : R.srcToOutSnap(S.ranges, video.currentTime); }
 function seek(t) {
   if (!S.src) return;
   video.currentTime = clamp(t, 0, S.src.duration - 0.001);
@@ -279,7 +292,12 @@ function seek(t) {
 }
 function play() {
   if (!S.src) return;
-  if (S.mode === 'edit') {
+  if (isStory() && S.mode === 'edit') {
+    const segs = storySegs();
+    if (!segs.length) { toast('Write a script first: each line becomes a slot.'); return; }
+    const end = Math.min(segs[segs.length - 1].o0 + segs[segs.length - 1].len, MAX_OUTPUT);
+    storySeek(story.o >= end - 0.05 ? 0 : story.o);
+  } else if (S.mode === 'edit') {
     if (!S.ranges.length) { setMode('source'); toast('Nothing kept yet — previewing the full source.'); }
     else {
       const r = R.rangeAtOrAfter(S.ranges, video.currentTime);
@@ -292,12 +310,19 @@ function play() {
 }
 function togglePlay() { video.paused ? play() : video.pause(); }
 function setMode(m) {
+  const was = S.mode;
+  if (isStory() && S.src && was === 'source' && m !== was) story.srcT = video.currentTime; // remember where you were browsing
   S.mode = m;
   $('#modeEdit').classList.toggle('on', m === 'edit');
   $('#modeSource').classList.toggle('on', m === 'source');
+  $('#modeEdit').textContent = isStory() ? 'Story' : 'Edit';
+  $('#modeEdit').title = isStory() ? 'Play the story, slot by slot (Tab)' : 'Play only the kept segments (Tab)';
   const b = $('#modeBadge');
-  b.textContent = m === 'edit' ? 'EDIT PREVIEW' : 'SOURCE';
+  b.textContent = m === 'edit' ? (isStory() ? 'STORY PREVIEW' : 'EDIT PREVIEW') : 'SOURCE';
   b.classList.toggle('source', m === 'source');
+  if (isStory() && S.src && was !== m) {
+    if (m === 'edit') storySeek(story.o); else seek(story.srcT ?? video.currentTime);
+  }
   dirty = true;
 }
 video.addEventListener('play', () => { $('#playBtn').textContent = '❚❚'; });
@@ -305,13 +330,147 @@ video.addEventListener('pause', () => { $('#playBtn').textContent = '▶'; dirty
 video.addEventListener('seeked', () => { dirty = true; });
 
 function enforceEditPlayback() {
-  if (video.paused || S.mode !== 'edit' || !S.ranges.length) return;
+  if (video.paused || S.mode !== 'edit' || !S.ranges.length || isStory()) return;
   const t = video.currentTime;
   const r = R.rangeAtOrAfter(S.ranges, t);
   if (!r) { video.pause(); seek(S.ranges[0].s); return; }
   if (t < r.s - 0.02) video.currentTime = r.s;
   if (curOut() >= MAX_OUTPUT) { video.pause(); toast('Reached the 2:00 output limit.'); }
 }
+
+// ------------------------------------------------------------------ story (script-first) workflow
+const story = { idx: 0, o: 0, srcT: 0 }; // playlist position; srcT = where you were in the source
+const isStory = () => S.workflow === 'story';
+const storySegs = () => ST.segments(S.beats, S.src?.duration || 0);
+const liveCaptions = () => isStory() ? ST.storyCaptions(S.beats) : S.captions;
+const selBeatIdx = () => S.beats.findIndex(b => b.id === S.selBeat);
+function storyOut() {
+  if (S.mode !== 'edit' || video.paused) return story.o;
+  const g = storySegs()[story.idx];
+  return g ? g.o0 + clamp(video.currentTime - g.s, 0, g.len) : story.o;
+}
+function storySeek(o) {
+  const segs = storySegs();
+  story.o = Math.max(0, o);
+  if (S.mode !== 'edit') setMode('edit');
+  if (!segs.length) { story.idx = 0; story.o = 0; dirty = true; return; }
+  const last = segs[segs.length - 1];
+  const oo = clamp(o, 0, Math.max(0, last.o0 + last.len - 0.001));
+  let i = segs.findIndex(g => oo < g.o0 + g.len);
+  if (i < 0) i = segs.length - 1;
+  story.idx = i; story.o = oo;
+  seek(segs[i].s + (oo - segs[i].o0));
+}
+function enforceStoryPlayback() {
+  if (!isStory() || S.mode !== 'edit' || !S.src || video.paused) return;
+  const segs = storySegs();
+  if (!segs.length) { video.pause(); return; }
+  if (!segs[story.idx]) story.idx = 0;
+  const g = segs[story.idx], t = video.currentTime;
+  if (t >= g.s + g.len - 0.008 || video.ended) {
+    const n = story.idx + 1;
+    if (n >= segs.length || segs[n].o0 >= MAX_OUTPUT - 0.01) {
+      video.pause(); story.o = Math.min(g.o0 + g.len, MAX_OUTPUT);
+      if (segs[n]?.o0 >= MAX_OUTPUT - 0.01) toast('Reached the 2:00 output limit.');
+      return;
+    }
+    story.idx = n;
+    if (Math.abs(segs[n].s - t) > 0.04) video.currentTime = segs[n].s;
+  } else if (t < g.s - 0.3) video.currentTime = g.s;
+  story.o = g.o0 + clamp(video.currentTime - segs[story.idx].s, 0, segs[story.idx].len);
+}
+const storyText = $('#storyText');
+function writeStoryScript() { storyText.value = ST.beatsToScript(S.beats); }
+function firstOpenBeat(from = 0) {
+  for (let i = from; i < S.beats.length; i++) { const p = ST.playedClips(S.beats[i]); if (p.filled < p.dur - 0.04) return i; }
+  return -1;
+}
+function selectBeat(i, preview) {
+  const b = S.beats[i];
+  if (!b) return;
+  S.selBeat = b.id;
+  if (preview) storySeek(ST.beatStarts(S.beats)[i]);
+  drawTimelines(); updateStorySummary();
+}
+/** F: fill the selected slot from the source playhead (or from the start of that scene). */
+function fillSlot(fromScene) {
+  if (!S.beats.length) { toast('Write a script in the Captions panel first: each line becomes a slot.'); return; }
+  let bi = selBeatIdx();
+  if (bi < 0) bi = Math.max(0, firstOpenBeat());
+  const b = S.beats[bi];
+  const p = ST.playedClips(b);
+  const replace = p.filled >= p.dur - 0.04;
+  const len = replace ? p.dur : p.dur - p.filled;
+  const at = S.mode === 'source' ? video.currentTime : story.srcT;
+  const s = clamp(fromScene ? segmentAt(at).s : at, 0, Math.max(0, S.src.duration - len));
+  mutate(() => {
+    const keep = replace ? [] : p.clips.map(c => ({ s: c.s, len: c.len }));
+    b.clips = [...keep, { s: +s.toFixed(3), len }];
+    let next = firstOpenBeat(bi + 1);
+    if (next < 0) next = firstOpenBeat(0); // wrap to the first slot still empty
+    S.selBeat = next >= 0 ? S.beats[next].id : b.id;
+  });
+  const next = selBeatIdx();
+  toast(`Slot ${bi + 1} ← ${fmtTime(s, true)} (${fmtDur(len)})${next !== bi ? ` · next: slot ${next + 1}` : ''}`, '', 1800);
+}
+function clearSlot() {
+  const bi = selBeatIdx();
+  if (bi < 0 || !S.beats[bi].clips.length) return;
+  mutate(() => { S.beats[bi].clips = []; });
+}
+function updateStorySummary() {
+  const el = $('#storySummary');
+  if (!el) return;
+  if (!S.beats.length) { el.textContent = 'No slots yet.'; el.classList.remove('over'); return; }
+  const total = ST.storyDuration(S.beats);
+  const filled = S.beats.filter(b => { const p = ST.playedClips(b); return p.filled >= p.dur - 0.04; }).length;
+  const sel = selBeatIdx();
+  el.textContent = `${S.beats.length} slots · ${fmtTime(total)} of 2:00 · ${filled} filled${sel >= 0 ? ` · slot ${sel + 1} selected` : ''}`;
+  el.classList.toggle('over', total > MAX_OUTPUT);
+}
+let storyBefore = null;
+storyText.addEventListener('focus', () => { storyBefore = snapshot(); });
+storyText.addEventListener('input', () => {
+  S.beats = ST.reconcile(S.beats, storyText.value);
+  if (selBeatIdx() < 0) S.selBeat = S.beats[Math.max(0, firstOpenBeat())]?.id ?? null;
+  changed();
+});
+storyText.addEventListener('blur', () => { if (storyBefore) pushUndo(storyBefore); storyBefore = null; });
+function caretBeat() { // select the slot whose line the caret is on
+  const raw = storyText.value.slice(0, storyText.selectionStart).split('\n');
+  const all = storyText.value.split('\n');
+  const line = raw.length - 1;
+  if (!all[line]?.trim()) return;
+  const i = all.slice(0, line).filter(l => l.trim()).length;
+  if (S.beats[i] && S.beats[i].id !== S.selBeat) { S.selBeat = S.beats[i].id; drawTimelines(); updateStorySummary(); }
+}
+storyText.addEventListener('click', caretBeat);
+storyText.addEventListener('keyup', caretBeat);
+function setWorkflow(w, user = false) {
+  S.workflow = w;
+  document.body.classList.toggle('story', w === 'story');
+  $('#wfTrim').classList.toggle('on', w === 'trim');
+  $('#wfStory').classList.toggle('on', w === 'story');
+  $('#outHint').textContent = w === 'story'
+    ? 'one slot per script line · F fills the selected slot from the source playhead · Alt-drag a shot to slip it · drag a caption to reorder, its right edge to retime'
+    : 'kept clips, in order · captions below — drag to move, drag edges to retime';
+  capInput.placeholder = w === 'story'
+    ? 'Type a line and press Enter to add a slot after the selected one  ( / to focus )'
+    : 'Type a caption — it appears as you type; Enter keeps it, Esc drops it  ( / to focus )';
+  if (user && w === 'story') {
+    $('.tabs button[data-tab="captions"]').click();
+    if (!S.beats.length && !storyText.value.trim() && $('#scriptText').value.trim()) storyText.value = $('#scriptText').value;
+    if (!S.beats.length) S.beats = ST.reconcile([], storyText.value);
+    if (!S.beats.length) storyText.focus();
+    if (selBeatIdx() < 0 && S.beats.length) S.selBeat = S.beats[Math.max(0, firstOpenBeat())].id;
+  }
+  if (S.src) { video.pause(); story.srcT = video.currentTime; }
+  setMode(S.mode);
+  if (S.src && w === 'story' && S.mode === 'edit') storySeek(story.o);
+  if (user) changed();
+}
+$('#wfTrim').addEventListener('click', () => { if (!isStory()) return; setWorkflow('trim', true); });
+$('#wfStory').addEventListener('click', () => { if (isStory()) return; setWorkflow('story', true); });
 
 // ------------------------------------------------------------------ preview drawing
 function sizePreview() {
@@ -339,7 +498,7 @@ function wantSample(o) {
   if (tab.hidden || !tab.offsetParent) return false;        // tab or whole panel not visible
   if (!video.paused) return false;
   if (!styleHover && performance.now() - styleTouchedAt > 3500) return false;
-  return o === null || !activeCaptions(S.captions, o).length;
+  return o === null || !activeCaptions(liveCaptions(), o).length;
 }
 
 let capEls = [];
@@ -353,10 +512,12 @@ function finishFrame(t, o) {
 }
 function frame() {
   enforceEditPlayback();
+  enforceStoryPlayback();
   enforceLoop();
   if (S.src) {
     const t = video.currentTime;
-    const o = R.srcToOut(S.ranges, t);
+    const o = isStory() ? (S.mode === 'edit' ? storyOut() : null) : R.srcToOut(S.ranges, t);
+    const emptySlot = isStory() && S.mode === 'edit' && !!storySegs()[story.idx]?.black;
     const sample = wantSample(o);
     if (sample !== sampleShown) dirty = true;
     if (dirty || !video.paused) {
@@ -364,14 +525,19 @@ function frame() {
       sampleShown = sample;
       const W = preview.width, H = preview.height;
       pctx.fillStyle = '#000'; pctx.fillRect(0, 0, W, H);
-      if (video.readyState >= 2) {
+      if (video.readyState >= 2 && !emptySlot) {
         const c = !S.cropping && S.crop;
         if (c) pctx.drawImage(video, c.x * video.videoWidth, c.y * video.videoHeight, c.w * video.videoWidth, c.h * video.videoHeight, 0, 0, W, H);
         else pctx.drawImage(video, 0, 0, W, H);
       }
       if (S.cropping) { drawCropOverlay(W, H); finishFrame(t, o); }
       else {
-      if (o === null && S.mode === 'source') { // dim material that isn't in the edit
+      if (emptySlot && video.paused) {
+        pctx.fillStyle = 'rgba(255,255,255,.45)'; pctx.font = `500 ${Math.max(11, H * 0.028)}px system-ui`;
+        pctx.textAlign = 'center'; pctx.textBaseline = 'top';
+        pctx.fillText('Empty slot: find a shot in the source and press F', W / 2, H * 0.06);
+      }
+      if (o === null && S.mode === 'source' && !isStory()) { // dim material that isn't in the edit
         pctx.fillStyle = 'rgba(0,0,0,0.35)'; pctx.fillRect(0, 0, W, H);
         pctx.fillStyle = 'rgba(255,255,255,.75)'; pctx.font = `600 ${Math.max(11, H * 0.03)}px system-ui`;
         pctx.textAlign = 'left'; pctx.textBaseline = 'top';
@@ -379,7 +545,7 @@ function frame() {
       }
       // WYSIWYG: while you type, show the captions exactly as they'll be once this one is placed
       const dp = o !== null ? draftPreview() : null;
-      if (o !== null) drawCaptions(pctx, W, H, dp ? dp.captions.filter(c => c !== dp.placed) : S.captions, S.style, o);
+      if (o !== null) drawCaptions(pctx, W, H, dp ? dp.captions.filter(c => c !== dp.placed) : liveCaptions(), S.style, o);
       // the draft itself: when paused show it fully in (past its fade/animation in), so you can read what you type
       if (dp) drawCaptions(pctx, W, H, [dp.placed], S.style, video.paused ? Math.max(o, Math.min(dp.placed.start + 0.8, dp.placed.start + dp.placed.dur / 2)) : o);
       capInput.classList.toggle('looping', !!loopWindow());
@@ -644,7 +810,7 @@ function drawSrcTl() {
   }
   ctx.fillStyle = 'rgba(0,0,0,0.55)';
   let prev = 0;
-  for (const r of [...S.ranges, { s: dur, e: dur }]) {
+  for (const r of isStory() ? [] : [...S.ranges, { s: dur, e: dur }]) {
     const a = tx(prev, w), b = tx(r.s, w);
     if (b > a) ctx.fillRect(a, sy, b - a, sh);
     prev = r.e;
@@ -676,7 +842,8 @@ function drawSrcTl() {
   const [by, bey] = SG.band, bh = bey - by;
   ctx.fillStyle = '#15171c'; ctx.fillRect(0, by, Math.min(w, tx(dur, w)), bh);
   const ms = marks();
-  for (const r of S.ranges) {
+  if (isStory()) drawUsedLane(ctx, w, by, bh);
+  for (const r of isStory() ? [] : S.ranges) {
     const a = tx(r.s, w), b = tx(r.e, w);
     if (b < 0 || a > w) continue;
     ctx.fillStyle = 'rgba(61,220,132,0.9)';
@@ -686,7 +853,7 @@ function drawSrcTl() {
       ctx.fillText(fmtDur(r.e - r.s), Math.max(a, 0) + 4, by + bh / 2);
     }
   }
-  if (outDuration() > MAX_OUTPUT) {
+  if (!isStory() && outDuration() > MAX_OUTPUT) {
     const capS = R.outToSrc(S.ranges, MAX_OUTPUT);
     ctx.fillStyle = 'rgba(255,77,109,0.7)';
     for (const r of S.ranges) {
@@ -728,6 +895,29 @@ function drawSrcTl() {
   }
 }
 
+/** Story mode: which parts of the source are used (purple, numbered by slot) and where F would fill. */
+function drawUsedLane(ctx, w, by, bh) {
+  const sel = selBeatIdx();
+  ctx.font = '600 10px system-ui'; ctx.textBaseline = 'middle';
+  for (const u of ST.usedRanges(S.beats)) {
+    const a = tx(u.s, w), b = tx(u.e, w);
+    if (b < 0 || a > w) continue;
+    ctx.fillStyle = u.bi === sel ? '#b59cff' : 'rgba(139,108,255,0.7)';
+    ctx.fillRect(a, by + 2, Math.max(1.5, b - a), bh - 4);
+    if (b - a > 14) { ctx.fillStyle = '#160d33'; ctx.fillText(String(u.bi + 1), a + 3, by + bh / 2); }
+  }
+  if (sel >= 0) { // ghost of what F would take from the playhead
+    const p = ST.playedClips(S.beats[sel]);
+    const len = p.filled >= p.dur - 0.04 ? p.dur : p.dur - p.filled;
+    const at = S.mode === 'source' ? video.currentTime : story.srcT;
+    const a = tx(at, w), b = tx(at + len, w);
+    ctx.setLineDash([4, 3]); ctx.strokeStyle = '#ffd60a'; ctx.lineWidth = 1.5;
+    ctx.strokeRect(a + 0.5, by + 1.5, Math.max(2, b - a - 1), bh - 3);
+    ctx.setLineDash([]);
+    if (b - a > 60) { ctx.fillStyle = '#ffd60a'; ctx.fillText(`F → slot ${sel + 1}`, a + 5, by + bh / 2); }
+  }
+}
+
 function fmtDur(s) { return s >= 60 ? fmtTime(s, true) : `${s < 10 ? s.toFixed(1) : (Math.abs(s - Math.round(s)) < 0.05 ? Math.round(s) : s.toFixed(1))}s`; }
 function niceStep(x) {
   const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
@@ -744,6 +934,7 @@ function drawOutTl() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = '#0b0c0f'; ctx.fillRect(0, 0, w, h);
   if (!S.src) return;
+  if (isStory()) { drawStoryTl(ctx, w, h); return; }
   const k = outScale(w);
   const [cy, cey] = OG.clips, ch = cey - cy;
   const aspect = S.src.width / S.src.height;
@@ -802,6 +993,81 @@ function drawOutTl() {
   if (o !== null) { ctx.fillStyle = '#ff5a36'; ctx.fillRect(o * k - 1, 0, 2, h); }
   else { ctx.fillStyle = 'rgba(255,90,54,.45)'; const so = curOut() * k; ctx.fillRect(so - 1, 0, 2, h); }
 }
+let stripePat = null;
+function stripes(ctx) {
+  if (!stripePat) {
+    const c = document.createElement('canvas'); c.width = c.height = 10;
+    const x = c.getContext('2d');
+    x.fillStyle = '#15171d'; x.fillRect(0, 0, 10, 10);
+    x.strokeStyle = '#22252e'; x.lineWidth = 3;
+    x.beginPath(); x.moveTo(-2, 12); x.lineTo(12, -2); x.stroke();
+    stripePat = ctx.createPattern(c, 'repeat');
+  }
+  return stripePat;
+}
+function drawStoryTl(ctx, w, h) {
+  const k = outScale(w);
+  const [cy, cey] = OG.clips, ch = cey - cy;
+  const [ky, key] = OG.caps, kh = key - ky;
+  const tw = Math.max(20, ch * (S.src.width / S.src.height));
+  ctx.fillStyle = '#121419'; ctx.fillRect(0, ky, w, kh);
+  drawGrid(ctx, w, h, 0, w / k, (t) => t * k, ky);
+  if (!S.beats.length) {
+    ctx.fillStyle = '#6b7080'; ctx.font = '12px system-ui'; ctx.textBaseline = 'middle';
+    ctx.fillText('Story: write your script in the Captions panel. Each line becomes a slot here, sized to its reading time.', 10, (cy + cey) / 2);
+    return;
+  }
+  const starts = ST.beatStarts(S.beats), sel = selBeatIdx();
+  ctx.textBaseline = 'middle';
+  S.beats.forEach((b, bi) => {
+    const o0 = starts[bi], { clips, filled, dur } = ST.playedClips(b);
+    const a = o0 * k, bb = (o0 + dur) * k;
+    ctx.save(); ctx.beginPath(); ctx.rect(a, cy, bb - a, ch); ctx.clip();
+    ctx.fillStyle = stripes(ctx); ctx.fillRect(a, cy, bb - a, ch);
+    for (const c of clips) {
+      const ca = (o0 + c.o) * k, cb = (o0 + c.o + c.len) * k;
+      ctx.fillStyle = '#1b2a22'; ctx.fillRect(ca, cy, cb - ca, ch);
+      if (S.an?.thumbs.length) for (let x = ca; x < cb; x += tw) {
+        const bmp = S.an.thumbAt(c.s + (x - ca + tw / 2) / k);
+        if (bmp) ctx.drawImage(bmp, x, cy, tw, ch);
+      }
+      ctx.fillStyle = '#8b6cff'; ctx.fillRect(ca, cey - 2, cb - ca, 2);
+      ctx.fillStyle = '#0b0c0f'; ctx.fillRect(cb - 1, cy, 1, ch);
+    }
+    const ea = (o0 + filled) * k;
+    if (filled < dur - 0.04 && bb - ea > 40) {
+      ctx.fillStyle = '#6b7080'; ctx.font = '11px system-ui'; ctx.fillText('empty', ea + 6, (cy + cey) / 2);
+    }
+    ctx.restore();
+    // caption lane: the line of script
+    const isSel = bi === sel, text = ST.beatText(b);
+    ctx.fillStyle = isSel ? '#2b4f63' : '#2a2f3a';
+    roundRect(ctx, a + 1, ky + 2, Math.max(3, bb - a - 2), kh - 4, 4);
+    ctx.fillStyle = isSel ? '#4cc9f0' : ST.isFixed(b) ? '#ffb020' : '#59606e';
+    ctx.fillRect(a + 1, ky + 2, 2, kh - 4);
+    ctx.save(); ctx.beginPath(); ctx.rect(a + 5, ky, Math.max(0, bb - a - 10), kh); ctx.clip();
+    ctx.font = '600 10px system-ui'; ctx.fillStyle = '#8a90a0'; ctx.fillText(String(bi + 1), a + 7, ky + kh / 2);
+    const nw = ctx.measureText(String(bi + 1)).width + 12;
+    ctx.font = text ? '11px system-ui' : 'italic 11px system-ui';
+    ctx.fillStyle = text ? '#e8e9ec' : '#6b7080';
+    ctx.fillText(text ? text.replace(/\|/g, ' ') : '(no caption)', a + nw, ky + kh / 2);
+    ctx.restore();
+    ctx.fillStyle = '#0b0c0f'; ctx.fillRect(bb - 1, cy, 2, key - cy);
+    if (isSel) { ctx.strokeStyle = '#4cc9f0'; ctx.lineWidth = 2; ctx.strokeRect(a + 1, cy, Math.max(2, bb - a - 2), key - cy); }
+  });
+  const total = starts[starts.length - 1] + ST.beatDur(S.beats[S.beats.length - 1]);
+  if (total > MAX_OUTPUT) {
+    ctx.fillStyle = 'rgba(255,77,109,0.35)'; ctx.fillRect(MAX_OUTPUT * k, 0, w, h);
+    ctx.fillStyle = '#ff4d6d'; ctx.fillRect(MAX_OUTPUT * k - 1, 0, 2, h);
+    ctx.font = '600 10px system-ui'; ctx.textBaseline = 'top'; ctx.fillText('2:00 limit', MAX_OUTPUT * k + 4, 2);
+  }
+  if (drag?.kind === 'bmove' && drag.moved) { // where the slot will land
+    const x = (drag.to < S.beats.length ? starts[drag.to] : total) * k;
+    ctx.fillStyle = '#ffd60a'; ctx.fillRect(x - 1.5, 0, 3, h);
+  }
+  const po = curOut() * k;
+  ctx.fillStyle = S.mode === 'edit' ? '#ff5a36' : 'rgba(255,90,54,.45)'; ctx.fillRect(po - 1, 0, 2, h);
+}
 function roundRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); ctx.fill(); }
 
 function followPlayhead() {
@@ -851,7 +1117,8 @@ srcTl.addEventListener('pointerdown', (e) => {
   const spp = (S.view.e - S.view.s) / p.w;
   const raw = clamp(xt(p.x, p.w), 0, S.src.duration);
   if (e.button === 1) { drag = { kind: 'pan', x0: p.x, v: { ...S.view } }; return; }
-  if (p.y >= SG.band[0] - 2) {
+  if (isStory() && S.mode !== 'source') setMode('source');
+  if (!isStory() && p.y >= SG.band[0] - 2) {
     const t0 = snapPos(raw, spp, bypassSnap(e));
     drag = { kind: 'paint', t0, t1: t0, raw0: raw, x0: p.x, erase: e.shiftKey || e.altKey, moved: false };
   } else { drag = { kind: 'scrub' }; seek(snapPos(raw, spp, bypassSnap(e), 'playhead')); }
@@ -894,6 +1161,7 @@ function snapOut(o, secPerPx, bypass, selfId) {
 }
 outTl.addEventListener('pointerdown', (e) => {
   if (!S.src) return;
+  if (isStory()) { storyDown(e); return; }
   const p = tlPos(e, outTl), k = outScale(p.w);
   const o = p.x / k;
   if (p.y >= OG.caps[0]) {
@@ -918,6 +1186,7 @@ outTl.addEventListener('pointerdown', (e) => {
 });
 outTl.addEventListener('pointermove', (e) => {
   if (!S.src) return;
+  if (isStory()) { storyMove(e); return; }
   const p = tlPos(e, outTl), k = outScale(p.w);
   if (!drag) {
     const onCap = p.y >= OG.caps[0] && S.captions.find(c => Math.abs(p.x - c.start * k) < 7 || Math.abs(p.x - (c.start + c.dur) * k) < 7);
@@ -950,6 +1219,7 @@ outTl.addEventListener('pointermove', (e) => {
   }
 });
 outTl.addEventListener('pointerup', () => {
+  if (isStory()) { storyUp(); return; }
   if (drag?.kind === 'cap' && drag.moved) {
     S.captions.sort((a, b) => a.start - b.start);
     pushUndo(drag.before);
@@ -960,6 +1230,83 @@ outTl.addEventListener('pointerup', () => {
   }
   drag = null;
 });
+
+// --- story output track: select / preview, reorder, retime, clip length, slip
+function storyHit(p, k) {
+  const o = p.x / k, starts = ST.beatStarts(S.beats);
+  const bi = S.beats.findIndex((b, i) => o >= starts[i] && o < starts[i] + ST.beatDur(b));
+  if (bi < 0) return { o, bi };
+  const b = S.beats[bi], o0 = starts[bi], dur = ST.beatDur(b);
+  const { clips } = ST.playedClips(b);
+  const nearEnd = Math.abs(p.x - (o0 + dur) * k) < 7;
+  const edge = clips.findIndex(c => Math.abs(p.x - (o0 + c.o + c.len) * k) < 6);
+  const ci = clips.findIndex(c => o >= o0 + c.o && o < o0 + c.o + c.len);
+  return { o, bi, b, o0, dur, nearEnd, edge, ci, starts };
+}
+function storyDown(e) {
+  const p = tlPos(e, outTl), k = outScale(p.w);
+  outTl.setPointerCapture(e.pointerId);
+  const h = storyHit(p, k);
+  if (h.bi < 0) { drag = { kind: 'sscrub' }; storySeek(h.o); return; }
+  S.selBeat = h.b.id; updateStorySummary();
+  const before = snapshot();
+  if (p.y >= OG.caps[0]) {
+    drag = h.nearEnd ? { kind: 'bdur', bi: h.bi, x0: p.x, dur0: h.dur, before, moved: false }
+      : { kind: 'bmove', bi: h.bi, x0: p.x, to: h.bi, before, moved: false };
+  } else if (h.edge >= 0 && !e.altKey) {
+    drag = { kind: 'clen', bi: h.bi, ci: h.edge, x0: p.x, len0: h.b.clips[h.edge].len, max: h.dur - ST.playedClips(h.b).clips[h.edge].o, before, moved: false };
+  } else if (h.ci >= 0 && e.altKey) {
+    drag = { kind: 'slip', bi: h.bi, ci: h.ci, x0: p.x, s0: h.b.clips[h.ci].s, o: h.o0 + ST.playedClips(h.b).clips[h.ci].o, before, moved: false };
+  } else { drag = { kind: 'sscrub' }; storySeek(h.o); }
+  drawTimelines();
+}
+function storyMove(e) {
+  const p = tlPos(e, outTl), k = outScale(p.w);
+  if (!drag) {
+    const h = storyHit(p, k);
+    outTl.style.cursor = h.bi < 0 ? 'crosshair'
+      : p.y >= OG.caps[0] ? (h.nearEnd ? 'ew-resize' : 'grab')
+      : e.altKey && h.ci >= 0 ? 'move' : h.edge >= 0 ? 'ew-resize' : 'crosshair';
+    return;
+  }
+  const dx = p.x - drag.x0, d = dx / k;
+  drag.moved ||= Math.abs(dx) > 3;
+  const step = snapStep() >= 0.5 && !bypassSnap(e) ? snapStep() : 0.1;
+  if (drag.kind === 'sscrub') storySeek(p.x / k);
+  else if (drag.kind === 'bdur') {
+    const nd = Math.max(ST.MIN_BEAT, Math.round((drag.dur0 + d) / step) * step);
+    S.beats[drag.bi].line = ST.withLength(S.beats[drag.bi].line, nd);
+  } else if (drag.kind === 'bmove' && drag.moved) {
+    const starts = ST.beatStarts(S.beats), o = p.x / k;
+    let to = S.beats.findIndex((b, i) => o < starts[i] + ST.beatDur(b) / 2);
+    drag.to = to < 0 ? S.beats.length : to;
+  } else if (drag.kind === 'clen') {
+    const c = S.beats[drag.bi].clips[drag.ci];
+    c.len = clamp(Math.round((drag.len0 + d) / step) * step, 0.2, Math.min(drag.max, S.src.duration - c.s));
+  } else if (drag.kind === 'slip') { // drag right = earlier footage, like pulling the film along
+    const c = S.beats[drag.bi].clips[drag.ci];
+    c.s = +clamp(drag.s0 - d, 0, Math.max(0, S.src.duration - c.len)).toFixed(3);
+    storySeek(drag.o + 0.001);
+  }
+  dirty = true; drawTimelines(); updateStorySummary();
+}
+function storyUp() {
+  const d = drag; drag = null;
+  if (!d) return;
+  if (d.kind === 'bmove') {
+    if (d.moved && d.to !== d.bi && d.to !== d.bi + 1) {
+      const [b] = S.beats.splice(d.bi, 1);
+      S.beats.splice(d.to > d.bi ? d.to - 1 : d.to, 0, b);
+      writeStoryScript(); pushUndo(d.before); changed();
+    } else if (!d.moved) storySeek(ST.beatStarts(S.beats)[d.bi]);
+    drawTimelines();
+    return;
+  }
+  if (d.kind === 'bdur' || d.kind === 'clen' || d.kind === 'slip') {
+    if (d.kind === 'bdur') writeStoryScript();
+    pushUndo(d.before); changed();
+  }
+}
 
 // ------------------------------------------------------------------ segment ops
 function toggleSegment(t) {
@@ -1008,13 +1355,14 @@ capInput.addEventListener('input', () => {
   if (capInput.value && anchorOut === null) {
     anchorOut = curOut(); // the caption starts where you started typing
     // Loop only if the video was playing when you started typing; if paused it simply stays paused.
-    loopArmed = !video.paused;
+    loopArmed = !video.paused && !isStory();
   }
   if (!capInput.value) { anchorOut = null; loopArmed = false; }
   dirty = true; drawTimelines();
 });
 /** The caption list as it will be once the draft in the box is placed (null when there's no draft). */
 function draftPreview() {
+  if (isStory()) return null;
   const text = capInput.value.trim();
   if (!text || anchorOut === null || !S.ranges.length) return null;
   return placeCaption(S.captions, text, anchorOut, Math.min(outDuration(), MAX_OUTPUT));
@@ -1042,6 +1390,16 @@ capInput.addEventListener('keydown', (e) => {
   const text = capInput.value.trim();
   if (!text) return;
   if (!S.src) { toast('Open a video first.'); return; }
+  if (isStory()) { // add a slot after the selected one
+    mutate(() => {
+      const i = selBeatIdx();
+      const nb = { id: ST.beatId(), line: text, clips: [] };
+      S.beats.splice(i < 0 ? S.beats.length : i + 1, 0, nb);
+      S.selBeat = nb.id; writeStoryScript();
+    });
+    capInput.value = ''; anchorOut = null;
+    return;
+  }
   if (!S.ranges.length) { toast('Keep at least one segment first — captions are timed on the edited video.'); return; }
   const lastEnd = S.captions.reduce((m, c) => Math.max(m, c.start + c.dur), 0);
   const start = e.shiftKey ? lastEnd : (anchorOut ?? curOut());
@@ -1225,9 +1583,9 @@ ensureFont(S.style.font, S.style.weight).then(() => { dirty = true; });
 // reading speed
 const cpsRange = $('#cpsRange');
 function showCps() { cpsRange.value = readingSpeed(); $('#cpsOut').textContent = `${readingSpeed()} chars/s`; }
-cpsRange.addEventListener('input', () => { setReadingSpeed(cpsRange.value); pref.set('cps', readingSpeed()); showCps(); });
+cpsRange.addEventListener('input', () => { setReadingSpeed(cpsRange.value); pref.set('cps', readingSpeed()); showCps(); if (isStory()) changed(); });
 cpsRange.addEventListener('change', () => {
-  if (!S.captions.length) return;
+  if (isStory() || !S.captions.length) return;
   mutate(() => {
     const caps = S.captions.map(c => ({ ...c, dur: c.manual ? c.dur : readTime(c.text) })).sort((a, b) => a.start - b.start);
     // keep order; push later captions back if a longer one would now overlap them
@@ -1332,6 +1690,7 @@ window.addEventListener('keydown', (e) => {
   const step = snapStep();
   const k = e.key;
   const handled = () => e.preventDefault();
+  if (isStory() && storyKey(e, k, handled)) return;
   switch (k) {
     case ' ': handled(); togglePlay(); break;
     case 'ArrowRight': handled(); video.pause();
@@ -1377,16 +1736,44 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+/** Story-mode keys. Returns true if handled. */
+function storyKey(e, k, handled) {
+  const inStory = S.mode === 'edit';
+  const sel = selBeatIdx();
+  switch (k) {
+    case 'f': case 'F': case 'Enter': handled(); fillSlot(e.shiftKey); return true;
+    case 'Backspace': case 'Delete': handled(); clearSlot(); return true;
+    case 'ArrowDown': handled(); selectBeat(Math.min(S.beats.length - 1, sel + 1), inStory); return true;
+    case 'ArrowUp': handled(); selectBeat(Math.max(0, sel - 1), inStory); return true;
+    case 's': case 'S': case 'x': case 'X': case 'i': case 'I': case 'o': case 'O':
+      handled(); toast('That key keeps/drops segments in Trim mode. In Story, select a slot and press F.', '', 2500); return true;
+  }
+  if (!inStory) return false;
+  const o = curOut(), st = 1 / fps();
+  const starts = ST.beatStarts(S.beats);
+  switch (k) {
+    case 'ArrowRight': handled(); video.pause(); storySeek(o + (e.altKey ? 10 : e.shiftKey ? 1 : st)); return true;
+    case 'ArrowLeft': handled(); video.pause(); storySeek(o - (e.altKey ? 10 : e.shiftKey ? 1 : st)); return true;
+    case ']': { handled(); const n = starts.find(s => s > o + 0.02); if (n !== undefined) storySeek(n); return true; }
+    case '[': { handled(); const p = [...starts].reverse().find(s => s < o - 0.02); storySeek(p ?? 0); return true; }
+    case 'Home': handled(); storySeek(0); return true;
+    case 'End': handled(); storySeek(ST.storyDuration(S.beats)); return true;
+  }
+  return false;
+}
+
 // ------------------------------------------------------------------ export
 const dlg = $('#exportDlg');
 let exportAbort = null;
 $('#exportBtn').addEventListener('click', doExport);
 async function doExport() {
   if (!S.src || exportAbort) return;
-  if (!S.ranges.length) { toast('Nothing kept yet. Select segments to include first.'); return; }
+  if (isStory() ? !S.beats.length : !S.ranges.length) { toast(isStory() ? 'The story has no slots yet. Write a script first.' : 'Nothing kept yet. Select segments to include first.'); return; }
   if (!('VideoEncoder' in window)) { toast('This browser lacks WebCodecs video encoding. Use a current Chrome, Edge or Safari.', 'err', 8000); return; }
   video.pause();
-  const ranges = R.capRanges(S.ranges, MAX_OUTPUT);
+  const segments = isStory()
+    ? ST.capSegments(storySegs(), MAX_OUTPUT).map(g => ({ s: g.s, len: g.len, black: g.black }))
+    : R.capRanges(S.ranges, MAX_OUTPUT).map(r => ({ s: r.s, len: r.e - r.s, black: false }));
   const over = outDuration() > MAX_OUTPUT;
   $('#expTitle').textContent = 'Exporting…';
   $('#expBar').style.width = '0%';
@@ -1397,7 +1784,7 @@ async function doExport() {
   exportAbort = new AbortController();
   try {
     const res = await exportMp4({
-      src: S.src, ranges, captions: S.captions, style: S.style, crop: S.crop,
+      src: S.src, segments, captions: liveCaptions(), style: S.style, crop: S.crop,
       maxHeight: +$('#resSelect').value,
       signal: exportAbort.signal,
       onProgress: ({ p, frame, total, speed, finalizing }) => {
@@ -1411,7 +1798,7 @@ async function doExport() {
     $('#expTitle').textContent = 'Done';
     $('#expInfo').textContent = `${fmtTime(res.seconds, true)} · ${res.width}×${res.height} · ${res.fps} fps · ${res.codec.toUpperCase()} · no audio · ${fmtBytes(res.blob.size)}`;
     const v = $('#expVideo'); v.src = url; v.hidden = false;
-    const a = $('#expDownload'); a.href = url; a.download = `${base}-cut.mp4`; a.hidden = false;
+    const a = $('#expDownload'); a.href = url; a.download = `${base}-${isStory() ? 'story' : 'cut'}.mp4`; a.hidden = false;
     $('#expCancel').textContent = 'Close';
   } catch (err) {
     if (err.name === 'AbortError') { dlg.close(); toast('Export cancelled.'); }

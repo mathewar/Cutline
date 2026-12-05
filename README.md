@@ -17,13 +17,14 @@ You can also push the folder to a Git repo and import it in Vercel. Any other st
   - Then each detected cut is pinned to the exact frame.
   - Scores use a colour histogram plus a 16×9 brightness grid, compared against a time-based local threshold.
   - It also finds dissolves and fades, and ignores single flashes.
-- `js/ranges.js` holds the kept-segment interval set and the source ⇄ output time mapping.
+- `js/story.js` is the script-first **Story** mode. Each script line is a slot sized to its reading time (`[3s]` fixes a length; a line of just `—` is a shot with no caption). Slots are filled with shots from anywhere in the source (F at the playhead) and played back as a playlist in output order; unfilled time is black. Editing the script keeps the shots already chosen.
+- `js/ranges.js` holds the kept-segment interval set (**Trim** mode) and the source ⇄ output time mapping.
 - `js/captions.js` handles auto timing (adjustable reading speed, 12 chars/s by default) and draws captions on a canvas. The same function draws the preview and the export.
 - `js/fonts.js` lists the open-licence (SIL OFL) caption fonts. They are copied from `@fontsource/*` at build time and served from this site. Chrome and Edge can also use installed fonts via the Local Font Access API.
 - `js/style.js` holds caption styles and presets, saved in the `cutline_style` cookie.
-- `js/export.js` resamples the kept ranges to constant fps, applies the crop, burns in the captions, and encodes H.264 MP4 with WebCodecs. Audio is ignored on import and not exported.
+- `js/export.js` resamples the segments (Trim ranges or Story slots) to constant fps, applies the crop, burns in the captions, and encodes H.264 MP4 with WebCodecs. Audio is ignored on import and not exported.
 
-The project state for each video (kept ranges, markers, captions) autosaves to `localStorage`.
+The project state for each video (kept ranges, story script and slots, markers, captions) autosaves to `localStorage`.
 
 ## Browser support
 

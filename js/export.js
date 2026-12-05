@@ -1,4 +1,4 @@
-// Renders the kept ranges (+ burned-in captions) to an MP4 entirely in the browser using
+// Renders a list of segments in output order (+ burned-in captions) to an MP4 entirely in the browser using
 // WebCodecs via mediabunny. Only the needed parts of the source are read and decoded.
 // Video only: audio is not read or written.
 import {
@@ -10,7 +10,11 @@ import { ensureFont } from './fonts.js';
 
 export const MAX_OUTPUT = 120;
 
-export async function exportMp4({ src, ranges, captions, style, crop = null, maxHeight = 1080, onProgress, signal }) {
+/**
+ * segments: [{s, len, black}] in output order — s is the source in-point; black segments
+ * render as black (captions still drawn). Trim mode passes its kept ranges as segments.
+ */
+export async function exportMp4({ src, segments, captions, style, crop = null, maxHeight = 1080, onProgress, signal }) {
   const { videoTrack, tOffset } = src;
   await ensureFont(style.font, style.weight);
 
@@ -39,19 +43,20 @@ export async function exportMp4({ src, ranges, captions, style, crop = null, max
     ? new CanvasSink(videoTrack, { poolSize: 3 })
     : new CanvasSink(videoTrack, { width: W, height: H, fit: 'fill', poolSize: 3 });
 
-  const frameCounts = ranges.map(r => Math.max(1, Math.round((r.e - r.s) * fps)));
+  const frameCounts = segments.map(g => Math.max(1, Math.round(g.len * fps)));
   const totalFrames = frameCounts.reduce((a, b) => a + b, 0);
   let frameIdx = 0;
   const t0 = performance.now();
 
   try {
-    for (let ri = 0; ri < ranges.length; ri++) {
-      const r = ranges[ri];
+    for (let ri = 0; ri < segments.length; ri++) {
+      const g = segments[ri];
       const n = frameCounts[ri];
 
-      // --- video: resample to constant frame rate
-      const stamps = (function* () { for (let k = 0; k < n; k++) yield r.s + tOffset + k / fps; })();
-      for await (const wc of vSink.canvasesAtTimestamps(stamps)) {
+      // --- video: resample to constant frame rate (black segments decode nothing)
+      const stamps = (function* () { for (let k = 0; k < n; k++) yield g.s + tOffset + k / fps; })();
+      const frames = g.black ? (function* () { for (let k = 0; k < n; k++) yield null; })() : vSink.canvasesAtTimestamps(stamps);
+      for await (const wc of frames) {
         if (signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
         const tOut = frameIdx / fps;
         ctx.fillStyle = '#000';

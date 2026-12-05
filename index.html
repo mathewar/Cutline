@@ -100,6 +100,12 @@
             <input type="range" id="cpsRange" min="6" max="20" step="1"><output id="cpsOut"></output>
           </label>
         </div>
+        <div class="storypanel" id="storyPanel">
+          <label for="storyText">Story script <span class="muted small">one line per slot</span></label>
+          <textarea id="storyText" rows="12" spellcheck="true" placeholder="Write the narrative, one caption per line.&#10;&#10;Each line becomes a slot on the Output track, as long as it takes to read.&#10;[3s] at the end of a line fixes its length.&#10;A line of just — is a shot with no caption.&#10;Use | inside a line for a line break."></textarea>
+          <p class="small" id="storySummary"></p>
+          <p class="muted small">Select a slot (click it, or ↑/↓), find the moment in the source, press <kbd>F</kbd> to fill it from the playhead. <kbd>Shift</kbd>+<kbd>F</kbd> starts at that scene's cut. Press <kbd>F</kbd> on a full slot to swap the shot.</p>
+        </div>
         <div class="cap-list" id="capList"><p class="muted pad">No captions yet. Type in the box under the video, or paste a script below.</p></div>
         <details class="script" id="scriptBox">
           <summary>Script mode — paste a whole narrative</summary>
@@ -109,7 +115,7 @@
           </div>
           <p class="muted small" id="scriptNote"></p>
         </details>
-        <div class="row end"><button class="btn ghost danger small" id="capClear">Clear all captions</button></div>
+        <div class="row end" id="capClearRow"><button class="btn ghost danger small" id="capClear">Clear all captions</button></div>
       </div>
 
       <div class="tab" id="tab-style" hidden>
@@ -208,6 +214,15 @@
           <tr><td>Type (in box)</td><td>Caption appears as you type, at the moment you started. If playing, that moment loops until Enter; if paused, it stays paused.</td></tr>
           <tr><td><kbd>Enter</kbd> (in box)</td><td>Keep the caption; playback carries on</td></tr>
           <tr><td><kbd>Esc</kbd> (in box)</td><td>Drop the caption you're typing</td></tr>
+          <tr><th colspan="2">Story mode</th></tr>
+          <tr><td><kbd>F</kbd> / <kbd>Enter</kbd></td><td>Fill the selected slot from the source playhead (on a full slot: swap the shot)</td></tr>
+          <tr><td><kbd>Shift</kbd>+<kbd>F</kbd></td><td>Fill from the start of the scene the playhead is in</td></tr>
+          <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>Select previous / next slot</td></tr>
+          <tr><td><kbd>Delete</kbd></td><td>Empty the selected slot</td></tr>
+          <tr><td><kbd>Tab</kbd></td><td>Switch between the story preview and browsing the source (your place in each is kept)</td></tr>
+          <tr><td>Drag a slot's caption</td><td>Reorder; drag its right edge to set a fixed length</td></tr>
+          <tr><td><kbd>Alt</kbd>-drag a shot</td><td>Slip: choose a different part of the shot, same length</td></tr>
+          <tr><td>Drag a shot's right edge</td><td>Shorten it, leaving room for a second shot in the same slot</td></tr>
           <tr><td><kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>Place right after the previous caption</td></tr>
           <tr><td><kbd>Esc</kbd></td><td>Leave caption box</td></tr>
           <tr><td>Drag caption block</td><td>Move; drag its edges to retime; <kbd>Shift</kbd>-drag moves all later captions too</td></tr>
@@ -259,7 +274,11 @@
     <canvas id="srcTl" class="tl"></canvas>
     <div class="tl-bar">
       <span class="lbl">Output</span>
-      <span class="muted small">kept clips, in order · captions below — drag to move, drag edges to retime</span>
+      <div class="seg-toggle wf" role="group" title="How you build the edit">
+        <button id="wfTrim" class="on" title="Trim: keep or drop parts of the source, in source order">Trim</button>
+        <button id="wfStory" title="Story: write the script first, then fill each line's slot with a shot from anywhere in the source">Story</button>
+      </div>
+      <span class="muted small" id="outHint">kept clips, in order · captions below — drag to move, drag edges to retime</span>
     </div>
     <canvas id="outTl" class="tl"></canvas>
   </section>
